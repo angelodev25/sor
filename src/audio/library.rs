@@ -4,12 +4,12 @@ use dirs;
 
 // Una pista encontrada en disco. Sin tipos de UI: la conversión a la fila
 // de Slint vive en el puente de reproducción.
+#[derive(Clone)]
 pub struct LibraryTrack {
     pub title: String,
     pub artist: String,
     pub file_name: String,
     pub path: PathBuf,
-    pub cover_bytes: Option<Vec<u8>>,
 }
 
 const AUDIO_EXTS: &[&str] = &["mp3", "m4a", "flac", "ogg", "oga", "opus", "wav", "aac", "wma", "aiff", "aif"];
@@ -63,6 +63,9 @@ pub fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
 // Escanea una carpeta (no recursivo) y entrega cada pista ya ordenada por
 // nombre de archivo. Callback en vez de Vec: retener las carátulas de todas
 // las pistas a la vez eran cientos de MB de pico de RAM.
+//
+// Solo se leen los tags (0,2 ms por pista): la carátula se decodifica más
+// tarde, cuando la fila entra en pantalla.
 pub fn scan_folder(dir: &Path, mut on_track: impl FnMut(LibraryTrack)) {
     let Ok(read_dir) = std::fs::read_dir(dir) else { return; };
     let mut files: Vec<PathBuf> = read_dir
@@ -72,13 +75,12 @@ pub fn scan_folder(dir: &Path, mut on_track: impl FnMut(LibraryTrack)) {
         .collect();
     files.sort_by_key(|p| p.file_name().unwrap_or_default().to_os_string());
     for path in files {
-        let info = metadata::read_metadata(&path);
+        let (title, artist) = metadata::read_tags(&path);
         on_track(LibraryTrack {
-            title: info.title,
-            artist: info.artist,
+            title,
+            artist,
             file_name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             path,
-            cover_bytes: info.cover_bytes,
         });
     }
 }

@@ -1,7 +1,8 @@
 use std::error::Error as StdError;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 mod audio;
 mod config;
@@ -13,8 +14,74 @@ use ui::AppWindow;
 
 use crate::audio::{Controls, EqParams, LimiterParams, OutputParams};
 use crate::config::LibraryConfig;
-use crate::playback::{placeholder_cover, spawn_engine, start_track, folder_entries, FolderView};
+use crate::playback::{placeholder_cover, spawn_engine, start_track, folder_entries, to_track_entries, CoverLoader, FolderView};
 use crate::audio::library::get_music_dir;
+
+// Actualiza la UI con el contenido de una carpeta.
+fn apply_folder_view(
+    ui: &AppWindow,
+    view: &FolderView,
+    config: &mut LibraryConfig,
+    covers: &CoverLoader,
+) {
+    // Activar reset de scroll: solo al cambiar de carpeta/pestaña,
+    // no al cambiar de vista Player <-> Biblioteca.
+    ui.set_library_reset_scroll(true);
+    ui.set_folder_path(view.current_path.to_string_lossy().into_owned().into());
+    ui.set_folder_name(view.current_path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+        .into());
+    ui.set_tracks(ModelRc::new(VecModel::from(to_track_entries(&view.tracks))));
+    ui.set_selected_track(-1);
+
+    let subdirs_entries: Vec<crate::ui::SubdirEntry> = view.subdirs
+        .iter()
+        .map(|p| crate::ui::SubdirEntry {
+            name: p.file_name().unwrap_or_default().to_string_lossy().into_owned().into(),
+            path: p.to_string_lossy().into_owned().into(),
+        })
+        .collect();
+    ui.set_subdirs(ModelRc::new(VecModel::from(subdirs_entries)));
+    ui.set_active_tab_index(0);
+    ui.set_show_back_arrow(view.parent_path.is_some());
+
+    config.set_last_folder(&view.current_path);
+
+    // Las carátulas de las primeras filas se piden ya; el resto, cuando las
+    // filas entran en pantalla.
+    covers.reset_folder();
+    covers.request(ui, 0, 14);
+}
+
+
+// Escanea la carpeta en un hilo: mientras carga, la app sigue respondiendo
+// (cambiar de vista, scroll, EQ). `generation` invalida los escaneos que ya
+// no son el actual (clicks rápidos en las pestañas).
+fn load_folder_async(
+    ui_weak: slint::Weak<AppWindow>,
+    mut config: LibraryConfig,
+    generation: Arc<AtomicU64>,
+    covers: CoverLoader,
+    path: PathBuf,
+) {
+    let mine = generation.fetch_add(1, Ordering::Relaxed) + 1;
+    thread::spawn(move || {
+        let view = folder_entries(&path);
+        // Otro escaneo más reciente ya sustituyó a este: se descarta.
+        if generation.load(Ordering::Relaxed) != mine {
+            return;
+        }
+        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+            if generation.load(Ordering::Relaxed) != mine {
+                return;
+            }
+            apply_folder_view(&ui, &view, &mut config, &covers);
+            ui.set_library_loading(false);
+        });
+    });
+}
 
 fn main() -> Result<(), Box<dyn StdError>> {
     // Backend de Slint: por defecto el renderer software (winit-software).
@@ -120,104 +187,105 @@ fn main() -> Result<(), Box<dyn StdError>> {
 
     let ui_handle = ui.as_weak();
 
+    // Cargador perezoso de miniaturas: las carátulas se decodifican solo
+    // cuando su fila entra en pantalla.
+    let covers = CoverLoader::new(ui.as_weak());
+
+    // Petición de miniaturas del rango visible de la biblioteca.
+    {
+        let ui_handle_covers = ui.as_weak();
+        let covers_req = covers.clone();
+        ui.on_covers_requested(move |scroll_px, viewport_px| {
+            let Some(ui) = ui_handle_covers.upgrade() else { return };
+            // Altura de fila: la misma de library_row.slint.
+            const ROW_H: f32 = 68.0;
+            // Dos filas de margen por delante para no ver huecos al
+            // desplazar rápido.
+            let first = (((scroll_px - 2.0 * ROW_H) / ROW_H).floor().max(0.0)) as usize;
+            let last = (((scroll_px + viewport_px) / ROW_H).floor().max(0.0)) as usize;
+            covers_req.request(&ui, first, last);
+        });
+    }
+
     // Motor en su hilo gestor + stream persistente. Falla rápido si no hay audio.
     let ctx = spawn_engine(controls, eq_params, limiter_params, output_params)?;
 
     // --- Inicialización de la Biblioteca con persistencia ---
     let mut lib_config = LibraryConfig::load();
     let start_dir = lib_config.get_last_folder().unwrap_or_else(get_music_dir);
-    let initial_view = folder_entries(&start_dir);
-
-    // Poblar UI inicial
-    ui.set_folder_path(initial_view.current_path.to_string_lossy().into_owned().into());
-    ui.set_folder_name(initial_view.current_path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-        .into());
-    ui.set_tracks(ModelRc::new(VecModel::from(initial_view.tracks)));
-    ui.set_selected_track(-1);
-    
-    // Subdirectorios como SubdirEntry para la UI
-    let subdirs_entries: Vec<crate::ui::SubdirEntry> = initial_view.subdirs
-        .iter()
-        .map(|p| crate::ui::SubdirEntry {
-            name: p.file_name().unwrap_or_default().to_string_lossy().into_owned().into(),
-            path: p.to_string_lossy().into_owned().into(),
-        })
-        .collect();
-    ui.set_subdirs(ModelRc::new(VecModel::from(subdirs_entries)));
-    ui.set_active_tab_index(0);
-    ui.set_show_back_arrow(initial_view.parent_path.is_some());
 
     // Guardar carpeta inicial si no había config previa
     if lib_config.last_folder.is_empty() {
         lib_config.set_last_folder(&start_dir);
     }
 
-    // Helper para actualizar la UI desde un FolderView
-    let update_ui_from_view = |ui: &AppWindow, view: &FolderView, config: &mut LibraryConfig| {
-        // Activar reset de scroll: solo al cambiar de carpeta/pestaña,
-        // no al cambiar de vista Player <-> Biblioteca.
-        ui.set_library_reset_scroll(true);
-        ui.set_folder_path(view.current_path.to_string_lossy().into_owned().into());
-        ui.set_folder_name(view.current_path.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-            .into());
-        ui.set_tracks(ModelRc::new(VecModel::from(view.tracks.clone())));
-        ui.set_selected_track(-1);
-        
-        let subdirs_entries: Vec<crate::ui::SubdirEntry> = view.subdirs
-            .iter()
-            .map(|p| crate::ui::SubdirEntry {
-                name: p.file_name().unwrap_or_default().to_string_lossy().into_owned().into(),
-                path: p.to_string_lossy().into_owned().into(),
-            })
-            .collect();
-        ui.set_subdirs(ModelRc::new(VecModel::from(subdirs_entries)));
-        ui.set_active_tab_index(0);
-        ui.set_show_back_arrow(view.parent_path.is_some());
-        
-        config.set_last_folder(&view.current_path);
-    };
+    // Generación de los escaneos: solo el último en terminar publica.
+    let generation = Arc::new(AtomicU64::new(0));
+
+    // La carpeta inicial se escanea en un hilo: la ventana aparece ya y el
+    // spinner avisa de que está cargando.
+    ui.set_library_loading(true);
+    load_folder_async(
+        ui.as_weak(),
+        lib_config.clone(),
+        generation.clone(),
+        covers.clone(),
+        start_dir.clone(),
+    );
 
     // Callback: navegar a una ruta (desde tab click, back, etc.)
     {
         let ui_handle_nav = ui.as_weak();
-        let mut config_nav = lib_config.clone();
+        let config_nav = lib_config.clone();
+        let covers_nav = covers.clone();
+        let generation_nav = generation.clone();
         ui.on_navigate(move |path_str| {
             let Some(ui) = ui_handle_nav.upgrade() else { return };
             let path = PathBuf::from(path_str.as_str());
-            let view = folder_entries(&path);
-            update_ui_from_view(&ui, &view, &mut config_nav);
+            ui.set_library_loading(true);
+            load_folder_async(
+                ui_handle_nav.clone(),
+                config_nav.clone(),
+                generation_nav.clone(),
+                covers_nav.clone(),
+                path,
+            );
         });
     }
 
     // Callback: volver a carpeta padre
     {
         let ui_handle_back = ui.as_weak();
-        let mut config_back = lib_config.clone();
+        let config_back = lib_config.clone();
+        let covers_back = covers.clone();
+        let generation_back = generation.clone();
         ui.on_go_back(move || {
             let Some(ui) = ui_handle_back.upgrade() else { return };
             let current = PathBuf::from(ui.get_folder_path().as_str());
-            if let Some(parent) = current.parent() {
-                let view = folder_entries(parent);
-                update_ui_from_view(&ui, &view, &mut config_back);
-            }
+            let Some(parent) = current.parent() else { return };
+            let parent = parent.to_path_buf();
+            ui.set_library_loading(true);
+            load_folder_async(
+                ui_handle_back.clone(),
+                config_back.clone(),
+                generation_back.clone(),
+                covers_back.clone(),
+                parent,
+            );
         });
     }
 
     // Callback: cambiar pestaña (0 = carpeta actual, 1+ = subdirs)
     {
         let ui_handle_tab = ui.as_weak();
-        let mut config_tab = lib_config.clone();
+        let config_tab = lib_config.clone();
+        let covers_tab = covers.clone();
+        let generation_tab = generation.clone();
         ui.on_tab_changed(move |tab_idx| {
             let Some(ui) = ui_handle_tab.upgrade() else { return };
             let current = PathBuf::from(ui.get_folder_path().as_str());
             let subdirs_model = ui.get_subdirs();
-            
+
             let target_path = if tab_idx == 0 {
                 // Carpeta actual
                 current.clone()
@@ -226,21 +294,34 @@ fn main() -> Result<(), Box<dyn StdError>> {
             } else {
                 return;
             };
-            
-            let view = folder_entries(&target_path);
-            update_ui_from_view(&ui, &view, &mut config_tab);
+
+            ui.set_library_loading(true);
+            load_folder_async(
+                ui_handle_tab.clone(),
+                config_tab.clone(),
+                generation_tab.clone(),
+                covers_tab.clone(),
+                target_path,
+            );
         });
     }
-
     // Reescanea la ruta escrita en la barra de la Biblioteca (legacy open-folder)
     {
         let ui_handle_scan = ui.as_weak();
-        let mut config_scan = lib_config.clone();
+        let config_scan = lib_config.clone();
+        let covers_scan = covers.clone();
+        let generation_scan = generation.clone();
         ui.on_open_folder(move || {
             let Some(ui) = ui_handle_scan.upgrade() else { return };
             let dir = PathBuf::from(ui.get_folder_path().as_str());
-            let view = folder_entries(&dir);
-            update_ui_from_view(&ui, &view, &mut config_scan);
+            ui.set_library_loading(true);
+            load_folder_async(
+                ui_handle_scan.clone(),
+                config_scan.clone(),
+                generation_scan.clone(),
+                covers_scan.clone(),
+                dir,
+            );
         });
     }
 

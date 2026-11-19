@@ -3,49 +3,23 @@
 //
 // El AudioEngine vive en un hilo gestor propio (cpal::Stream no es Send)
 // y recibe órdenes por canal; aquí solo viajan tipos Send.
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::Mutex;
 use std::thread;
 
 use crate::audio::{
     engine::AudioEngine,
     library,
     metadata,
+    thumbs,
     Controls, EqParams, LimiterParams, OutputParams,
 };
 use crate::ui::{AppWindow, TrackEntry};
-
-// Hornea las 4 esquinas (radio `radius`) en el alpha con supersampling 4x4:
-// el renderer software no soporta `border-radius` + `clip`.
-fn round_corners(img: &mut image::RgbaImage, radius: u32) {
-    let (w, h) = (img.width(), img.height());
-    let (lx, ly) = (w as f32 - 1.0, h as f32 - 1.0);
-    let r = radius as f32;
-    for y in 0..h {
-        let cy = if (y as f32) < r { r }
-            else if (y as f32) > ly - r { ly - r }
-            else { continue };
-        for x in 0..w {
-            let cx = if (x as f32) < r { r }
-                else if (x as f32) > lx - r { lx - r }
-                else { continue };
-            let mut inside = 0u32;
-            for sy in 0..4 {
-                let py = y as f32 + (sy as f32 + 0.5) / 4.0;
-                for sx in 0..4 {
-                    let px = x as f32 + (sx as f32 + 0.5) / 4.0;
-                    if ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() < r {
-                        inside += 1;
-                    }
-                }
-            }
-            let p = img.get_pixel_mut(x, y);
-            p.0[3] = ((inside as f32 / 16.0) * p.0[3] as f32) as u8;
-        }
-    }
-}
+use slint::Model;
 
 fn to_slint(img: &image::RgbaImage) -> slint::Image {
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(img.width(), img.height());
@@ -58,7 +32,7 @@ fn cover_to_image(bytes: &[u8], max: u32, radius: u32) -> Option<slint::Image> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     // shortcut: carátulas gigantes se reescalan, ampliar a caché en disco si hace falta.
     let mut sq = image::imageops::resize(&img, max, max, image::imageops::FilterType::Triangle);
-    round_corners(&mut sq, radius);
+    thumbs::round_corners(&mut sq, radius);
     Some(to_slint(&sq))
 }
 
@@ -78,39 +52,47 @@ pub fn placeholder_cover(size: u32, radius: u32) -> slint::Image {
         }
         p.0[3] = 255;
     }
-    round_corners(&mut img, radius);
+    thumbs::round_corners(&mut img, radius);
     to_slint(&img)
 }
 
-// Escanea la carpeta y la deja lista para `ui.set_tracks`.
-pub fn track_entries(dir: &Path) -> Vec<TrackEntry> {
-    let mut entries = Vec::new();
-    library::scan_folder(dir, |t| {
-        // Las filas muestran la carátula a 48px: decodificarla a tamaño
-        // completo aquí gastaba ~800KB de RAM por pista. 8px de radio =
-        // `border-radius` de la fila, horneado en el alpha.
-        let (cover, has_cover) = t.cover_bytes.as_deref().and_then(|b| cover_to_image(b, 48, 8))
-            .map(|img| (img, true))
-            .unwrap_or_default();
-        entries.push(TrackEntry {
-            title: t.title.into(),
-            artist: t.artist.into(),
-            file_name: t.file_name.into(),
+// Escanea la carpeta y devuelve las pistas encontradas.
+//
+// Las carátulas NO se decodifican aquí: la fila empieza con el hueco y la
+// miniatura se pide cuando la fila entra en pantalla (ver `CoverLoader`).
+// Decodificarlas todas costaba ~5-10 ms por pista.
+pub fn track_entries(dir: &Path) -> Vec<library::LibraryTrack> {
+    let mut tracks = Vec::new();
+    library::scan_folder(dir, |t| tracks.push(t));
+    tracks
+}
+
+// Convierte las pistas escaneadas en filas de Slint. Va en el hilo de la UI:
+// la imagen de Slint no se puede mandar entre hilos.
+pub fn to_track_entries(tracks: &[library::LibraryTrack]) -> Vec<TrackEntry> {
+    tracks
+        .iter()
+        .map(|t| TrackEntry {
+            title: t.title.clone().into(),
+            artist: t.artist.clone().into(),
+            file_name: t.file_name.clone().into(),
             path: t.path.to_string_lossy().into_owned().into(),
-            cover,
-            has_cover,
-        });
-    });
-    entries
+            // La carátula se carga perezosamente: hasta entonces la fila
+            // muestra el hueco con icono.
+            cover: Default::default(),
+            has_cover: false,
+        })
+        .collect()
 }
 
 // Vista completa de una carpeta: ruta actual, padre, subcarpetas y pistas.
+// Todo Send: se escanea en un hilo y se publica en el hilo de la UI.
 #[derive(Clone)]
 pub struct FolderView {
     pub current_path: PathBuf,
     pub parent_path: Option<PathBuf>,
     pub subdirs: Vec<PathBuf>,
-    pub tracks: Vec<TrackEntry>,
+    pub tracks: Vec<library::LibraryTrack>,
 }
 
 // Construye FolderView para una ruta dada.
@@ -119,6 +101,114 @@ pub fn folder_entries(dir: &Path) -> FolderView {
     let subdirs = library::list_subdirs(dir);
     let tracks = track_entries(dir);
     FolderView { current_path: dir.to_path_buf(), parent_path: parent, subdirs, tracks }
+}
+
+// Pide las miniaturas de las filas visibles y las publica en el modelo
+// cuando llegan. Un hilo genera las miniaturas (de la caché de disco si
+// existen, si no decodificando la carátula) y avisa a la UI, que actualiza
+// solo las filas afectadas.
+#[derive(Clone)]
+pub struct CoverLoader {
+    req: Sender<CoverReq>,
+    // Carpeta actual: los resultados de una carpeta que ya no está en
+    // pantalla se descartan.
+    generation: Arc<AtomicU64>,
+    // Filas ya pedidas en la carpeta actual.
+    asked: Arc<Mutex<HashSet<usize>>>,
+}
+
+struct CoverReq {
+    generation: u64,
+    idx: usize,
+    path: PathBuf,
+}
+
+struct CoverRes {
+    generation: u64,
+    idx: usize,
+    thumb: Option<image::RgbaImage>,
+}
+
+impl CoverLoader {
+    // Arranca el hilo que genera las miniaturas. `ui_weak` sirve para
+    // avisar al hilo de la UI cuando hay resultados que publicar.
+    pub fn new(ui_weak: slint::Weak<AppWindow>) -> Self {
+        let (req_tx, req_rx) = mpsc::channel::<CoverReq>();
+        let (res_tx, res_rx) = mpsc::channel::<CoverRes>();
+        let res_rx = Arc::new(Mutex::new(res_rx));
+        let generation = Arc::new(AtomicU64::new(0));
+
+        let rx = res_rx.clone();
+        let gen_thread = generation.clone();
+        thread::spawn(move || {
+            while let Ok(first) = req_rx.recv() {
+                // Agrupa lo pendiente: una sola notificación a la UI por lote.
+                let mut batch = vec![first];
+                while batch.len() < 16 {
+                    match req_rx.try_recv() {
+                        Ok(r) => batch.push(r),
+                        Err(_) => break,
+                    }
+                }
+                let mut results = Vec::with_capacity(batch.len());
+                for r in batch {
+                    // La carpeta ya no es la actual: no decodificamos su
+                    // carátula para nada.
+                    if r.generation != gen_thread.load(Ordering::Relaxed) { continue; }
+                    let thumb = thumbs::load_thumb(&r.path);
+                    results.push(CoverRes { generation: r.generation, idx: r.idx, thumb });
+                }
+                for r in results {
+                    if res_tx.send(r).is_err() { break; }
+                }
+                // Recoger los resultados en el hilo de la UI.
+                let rx = rx.clone();
+                let gen_thread2 = gen_thread.clone();
+                let weak = ui_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    let mut pending = Vec::new();
+                    let rx = rx.lock().unwrap_or_else(|e| e.into_inner());
+                    while let Ok(res) = rx.try_recv() {
+                        pending.push(res);
+                    }
+                    let current = gen_thread2.load(Ordering::Relaxed);
+                    for res in pending {
+                        if res.generation != current { continue; }
+                        let Some(thumb) = res.thumb else { continue };
+                        let model = ui.get_tracks();
+                        let Some(mut entry) = model.row_data(res.idx) else { continue };
+                        entry.cover = to_slint(&thumb);
+                        entry.has_cover = true;
+                        model.set_row_data(res.idx, entry);
+                    }
+                });
+            }
+        });
+
+        Self { req: req_tx, generation, asked: Arc::new(Mutex::new(HashSet::new())) }
+    }
+
+    // Nueva carpeta: se olvidan las filas ya pedidas.
+    pub fn reset_folder(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.asked.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    // Pide las miniaturas de las filas [first, last] que falten.
+    pub fn request(&self, ui: &AppWindow, first: usize, last: usize) {
+        let model = ui.get_tracks();
+        let count = model.row_count();
+        if count == 0 { return; }
+        let generation = self.generation.load(Ordering::Relaxed);
+        let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+        for idx in first..=last.min(count - 1) {
+            if !asked.insert(idx) { continue; }
+            let Some(entry) = model.row_data(idx) else { continue };
+            let path = PathBuf::from(entry.path.as_str());
+            let _ = self.req.send(CoverReq { generation, idx, path });
+        }
+    }
 }
 
 // Muestra los metadatos de una pista en el Player. Devuelve la duración.

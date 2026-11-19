@@ -43,6 +43,34 @@ pub fn read_metadata(path: &Path) -> TrackInfo {
     }
 }
 
+// Tags sin copiar los datos de la carátula: para la lista de la biblioteca
+// solo hacen falta el título y el artista (0,2 ms por pista). La carátula se
+// lee más tarde, cuando la fila entra en pantalla.
+pub fn read_tags(path: &Path) -> (String, String) {
+    let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) else {
+        return (fallback_title(path), "Artista desconocido".into());
+    };
+    let tag = tagged.primary_tag();
+    let title = tag
+        .and_then(|t| t.title().map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback_title(path));
+    let artist = tag
+        .and_then(|t| t.artist().map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Artista desconocido".into());
+    (title, artist)
+}
+
+// Datos de la carátula incrustada. Solo se llama para las pistas visibles:
+// el resto no decodifica su carátula hasta que hacen falta.
+pub fn read_cover_bytes(path: &Path) -> Option<Vec<u8>> {
+    let tagged = Probe::open(path).and_then(|p| p.read()).ok()?;
+    tagged
+        .primary_tag()
+        .and_then(|t| t.pictures().first().map(|p| p.data().to_vec()))
+}
+
 pub fn fmt_mmss(secs: f32) -> String {
     if !secs.is_finite() || secs < 0.0 {
         return "00:00".into();

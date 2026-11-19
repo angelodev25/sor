@@ -14,6 +14,10 @@ export component LibraryView inherits Rectangle {
     in-out property <[SubdirEntry]> subdirs;
     in-out property <int> active-tab-index: 0;  // 0 = carpeta actual, 1+ = subdirs
     in-out property <bool> show-back-arrow: true;
+    // Escaneando: se muestra el indicador de carga.
+    in-out property <bool> library-loading: false;
+    // Fase de la animación del indicador (0..1).
+    property <float> load-phase: 0;
     subdirs: [{name: "musica", path: "/home"}];
 
     callback open-folder();
@@ -21,6 +25,10 @@ export component LibraryView inherits Rectangle {
     callback navigate(string);
     callback go-back();
     callback tab-changed(int);
+    // Posición del scroll y alto visible: Rust calcula el rango de filas y
+    // pide las miniaturas de esas carátulas (las demás no se decodifican
+    // hasta que se ven).
+    callback covers-requested(length, length);
 
     // --- Ajustes del scroll vertical ---
     in property <int> scroll-fps: 12;
@@ -43,7 +51,7 @@ export component LibraryView inherits Rectangle {
     background: transparent;
 
     // Propiedad para controlar si se resetea el scroll al cambiar tracks.
-    // Se activa desde Rust (update_ui_from_view) al cambiar de carpeta/pestaña,
+    // Se activa desde Rust (apply_folder_view) al cambiar de carpeta/pestaña,
     // y se desactiva automáticamente tras el reset. Así al cambiar de vista
     // Player <-> Biblioteca se preserva la posición, pero al cambiar de carpeta
     // se vuelve al inicio.
@@ -57,6 +65,15 @@ export component LibraryView inherits Rectangle {
             root.tabs-scroll-target-x = 0px;
             root.library-reset-scroll = false;
         }
+    }
+
+    // Las carátulas se piden por rango visible: al hacer scroll hay que
+    // pedirlas de nuevo para las filas que entran en pantalla. El viewport
+    // es aproximado (cabecera + padding); van dos filas de margen por
+    // delante para no ver huecos al desplazar rápido.
+    changed scroll-y => {
+        let viewport = max(0px, root.height - 140px);
+        root.covers-requested(root.scroll-y, viewport);
     }
 
     VerticalLayout {
@@ -93,6 +110,33 @@ export component LibraryView inherits Rectangle {
                         font-size: 16px;
                         font-weight: 700;
                         vertical-alignment: center;
+                    }
+                }
+
+                // Indicador de carga de la carpeta. La animación va a 10 fps
+                // con un Timer propio: el `ProgressIndicator` de std-widgets
+                // anima con animation-tick() (a la tasa de refresco) y en el
+                // renderer software eso satura un solo núcleo.
+                if root.library-loading: Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    background: transparent;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 4px;
+                        x: 3px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 2px;
+                        background: #ffffff25;
+
+                        Rectangle {
+                            width: 9px;
+                            height: 100%;
+                            border-radius: 2px;
+                            background: #00e5ff;
+                            x: (parent.width - self.width) * root.load-phase;
+                        }
                     }
                 }
 
@@ -400,7 +444,7 @@ export component LibraryView inherits Rectangle {
             }
         }
 
-        if root.tracks.length == 0: VerticalLayout {
+        if root.tracks.length == 0 && !root.library-loading: VerticalLayout {
             vertical-stretch: 1;
             alignment: center;
 
@@ -440,6 +484,19 @@ export component LibraryView inherits Rectangle {
                 root.tabs-scrolling = false;
             } else {
                 root.tabs-scroll-x = root.tabs-scroll-x + (delta < 0px ? -20px : 20px);
+            }
+        }
+    }
+
+    // Indicador de carga: 10 fps (a la tasa de refresco saturaría el
+    // renderer software).
+    Timer {
+        interval: 100ms;
+        running: root.library-loading;
+        triggered => {
+            root.load-phase = root.load-phase + 0.1;
+            if root.load-phase > 1.0 {
+                root.load-phase = 0.0;
             }
         }
     }

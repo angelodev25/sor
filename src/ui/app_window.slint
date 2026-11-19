@@ -40,6 +40,8 @@ export component AppWindow inherits Window {
     in-out property <[SubdirEntry]> subdirs;
     in-out property <int> active-tab-index: 0;
     in-out property <bool> show-back-arrow: false;
+    // La biblioteca está escaneando: se muestra el indicador de carga.
+    in-out property <bool> library-loading: false;
     // Posición de scroll de la Biblioteca, preservada al cambiar vistas.
     in-out property <length> library-scroll-y: 0px;
     in-out property <length> library-scroll-target-y: 0px;
@@ -81,6 +83,9 @@ export component AppWindow inherits Window {
     callback tab-changed(int);
     callback previous-track();
     callback next-track();
+    // Posición del scroll y alto visible de la biblioteca: Rust carga las
+    // miniaturas de las carátulas que se ven.
+    callback covers-requested(length, length);
 
     // Umbrales centralizados en theme.slint (un solo sitio a editar).
     property <bool> is-wide: root.width >= LayoutBreakpoints.wide;
@@ -104,6 +109,7 @@ export component AppWindow inherits Window {
             subdirs <=> root.subdirs;
             active-tab-index <=> root.active-tab-index;
             show-back-arrow <=> root.show-back-arrow;
+            library-loading <=> root.library-loading;
             scroll-y <=> root.library-scroll-y;
             scroll-target-y <=> root.library-scroll-target-y;
             library-reset-scroll <=> root.library-reset-scroll;
@@ -112,6 +118,7 @@ export component AppWindow inherits Window {
             navigate(path) => { root.navigate(path); }
             go-back => { root.go-back(); }
             tab-changed(idx) => { root.tab-changed(idx); }
+            covers-requested(scroll, viewport) => { root.covers-requested(scroll, viewport); }
         }
 
         if root.current-view != 1: HorizontalLayout {
@@ -187,6 +194,7 @@ export component AppWindow inherits Window {
             subdirs <=> root.subdirs;
             active-tab-index <=> root.active-tab-index;
             show-back-arrow <=> root.show-back-arrow;
+            library-loading <=> root.library-loading;
             scroll-y <=> root.library-scroll-y;
             scroll-target-y <=> root.library-scroll-target-y;
             library-reset-scroll <=> root.library-reset-scroll;
@@ -195,6 +203,7 @@ export component AppWindow inherits Window {
             navigate(path) => { root.navigate(path); }
             go-back => { root.go-back(); }
             tab-changed(idx) => { root.tab-changed(idx); }
+            covers-requested(scroll, viewport) => { root.covers-requested(scroll, viewport); }
         }
 
         // Línea que separa el bloque izquierdo (biblioteca) del derecho.
