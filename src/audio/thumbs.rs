@@ -43,17 +43,6 @@ pub fn round_corners(img: &mut RgbaImage, radius: u32) {
     }
 }
 
-// Hash FNV-1a de 64 bits. La clave de caché tiene que ser estable entre
-// ejecuciones (`DefaultHasher` no lo garantiza entre versiones de Rust).
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
 // Clave de la miniatura: ruta + mtime + tamaño. Si el fichero cambia, la
 // miniatura se regenera (la anterior queda obsoleta en la caché).
 fn cache_key(path: &Path) -> Option<u64> {
@@ -68,12 +57,12 @@ fn cache_key(path: &Path) -> Option<u64> {
     buf.extend_from_slice(path.to_string_lossy().as_bytes());
     buf.extend_from_slice(&mtime.to_le_bytes());
     buf.extend_from_slice(&meta.len().to_le_bytes());
-    Some(fnv1a(&buf))
+    Some(super::cache::fnv1a(&buf))
 }
 
 fn cache_path(path: &Path) -> Option<PathBuf> {
     let key = cache_key(path)?;
-    Some(dirs::cache_dir()?.join("sor").join("thumbs").join(format!("{key:016x}.png")))
+    Some(super::cache::root()?.join("thumbs").join(format!("{key:016x}.png")))
 }
 
 // Miniatura de la carátula de `path`. Si no está en la caché, la decodifica

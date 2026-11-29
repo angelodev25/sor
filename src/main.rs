@@ -10,11 +10,11 @@ mod playback;
 mod ui;
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use ui::AppWindow;
+use ui::{AppWindow, TrackEntry};
 
-use crate::audio::{Controls, EqParams, LimiterParams, OutputParams};
+use crate::audio::{folder_cache, Controls, EqParams, LimiterParams, OutputParams};
 use crate::config::LibraryConfig;
-use crate::playback::{placeholder_cover, spawn_engine, start_track, folder_entries, to_track_entries, CoverLoader, FolderView};
+use crate::playback::{cached_to_entry, placeholder_cover, spawn_engine, start_track, folder_entries, read_pending, to_track_entries, CoverLoader, FolderView};
 use crate::audio::library::get_music_dir;
 
 // Actualiza la UI con el contenido de una carpeta.
@@ -56,9 +56,38 @@ fn apply_folder_view(
 }
 
 
-// Escanea la carpeta en un hilo: mientras carga, la app sigue respondiendo
-// (cambiar de vista, scroll, EQ). `generation` invalida los escaneos que ya
-// no son el actual (clicks rápidos en las pestañas).
+// Inserta o actualiza filas sin recrear la lista: los archivos nuevos van
+// en su posición alfabética y los modificados se sustituyen en su sitio.
+fn apply_track_rows(ui: &AppWindow, tracks: Vec<folder_cache::CachedTrack>, covers: &CoverLoader) {
+    if tracks.is_empty() { return; }
+    let model = ui.get_tracks();
+    // El modelo siempre se crea como VecModel en `apply_folder_view`.
+    let Some(vec) = model.as_any().downcast_ref::<VecModel<TrackEntry>>() else { return; };
+    for track in tracks {
+        let row = cached_to_entry(&track);
+        let name = row.file_name.clone();
+        let found = (0..vec.row_count())
+            .find(|&i| vec.row_data(i).is_some_and(|e| e.file_name == name));
+        match found {
+            Some(i) => vec.set_row_data(i, row),
+            None => {
+                let pos = (0..vec.row_count())
+                    .find(|&i| vec.row_data(i).is_some_and(|e| e.file_name > name))
+                    .unwrap_or(vec.row_count());
+                vec.insert(pos, row);
+            }
+        }
+    }
+    // Las filas sustituidas perdieron su carátula y las insertadas cambiaron
+    // los índices: se descartan las peticiones en vuelo y se pide de nuevo.
+    covers.reset_folder();
+    covers.request(ui, 0, 14);
+}
+
+// Abre una carpeta en dos fases: primero se muestra lo que ya está en caché
+// (solo `stat`), y si hay archivos nuevos o modificados se leen en segundo
+// plano y se publican fila a fila. `generation` descarta los resultados de
+// escaneos sustituidos (clicks rápidos en las pestañas).
 fn load_folder_async(
     ui_weak: slint::Weak<AppWindow>,
     mut config: LibraryConfig,
@@ -68,8 +97,45 @@ fn load_folder_async(
 ) {
     let mine = generation.fetch_add(1, Ordering::Relaxed) + 1;
     thread::spawn(move || {
-        let view = folder_entries(&path);
-        // Otro escaneo más reciente ya sustituyó a este: se descarta.
+        let load = folder_entries(&path);
+        if generation.load(Ordering::Relaxed) != mine {
+            return;
+        }
+
+        let mut entries = load.entries;
+        let pending = load.pending;
+        let view = load.view;
+        let has_pending = !pending.is_empty();
+
+        // Fase 1: se muestra ya todo lo que viene de la caché.
+        let gen_1 = generation.clone();
+        let covers_1 = covers.clone();
+        if ui_weak
+            .upgrade_in_event_loop(move |ui| {
+                if gen_1.load(Ordering::Relaxed) != mine {
+                    return;
+                }
+                apply_folder_view(&ui, &view, &mut config, &covers_1);
+                if !has_pending {
+                    ui.set_library_loading(false);
+                }
+            })
+            .is_err()
+        {
+            return;
+        }
+
+        if pending.is_empty() {
+            // Sin cambios (o solo borrados): se guarda igual para quitar
+            // entradas fantasma de la caché.
+            folder_cache::save(&path, &entries);
+            return;
+        }
+
+        // Fase 2: solo los archivos nuevos o modificados.
+        let rows = read_pending(&path, pending, &mut entries);
+        folder_cache::save(&path, &entries);
+
         if generation.load(Ordering::Relaxed) != mine {
             return;
         }
@@ -77,7 +143,7 @@ fn load_folder_async(
             if generation.load(Ordering::Relaxed) != mine {
                 return;
             }
-            apply_folder_view(&ui, &view, &mut config, &covers);
+            apply_track_rows(&ui, rows, &covers);
             ui.set_library_loading(false);
         });
     });

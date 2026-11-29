@@ -44,11 +44,11 @@ pub fn read_metadata(path: &Path) -> TrackInfo {
 }
 
 // Tags sin copiar los datos de la carátula: para la lista de la biblioteca
-// solo hacen falta el título y el artista (0,2 ms por pista). La carátula se
+// hacen falta título, artista y duración (0,2 ms por pista). La carátula se
 // lee más tarde, cuando la fila entra en pantalla.
-pub fn read_tags(path: &Path) -> (String, String) {
+pub fn read_tags(path: &Path) -> (String, String, f32) {
     let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) else {
-        return (fallback_title(path), "Artista desconocido".into());
+        return (fallback_title(path), "Artista desconocido".into(), 0.0);
     };
     let tag = tagged.primary_tag();
     let title = tag
@@ -59,7 +59,8 @@ pub fn read_tags(path: &Path) -> (String, String) {
         .and_then(|t| t.artist().map(|s| s.to_string()))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Artista desconocido".into());
-    (title, artist)
+    let duration_secs = tagged.properties().duration().as_secs_f32();
+    (title, artist, duration_secs)
 }
 
 // Datos de la carátula incrustada. Solo se llama para las pistas visibles:

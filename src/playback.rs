@@ -3,7 +3,7 @@
 //
 // El AudioEngine vive en un hilo gestor propio (cpal::Stream no es Send)
 // y recibe órdenes por canal; aquí solo viajan tipos Send.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +13,7 @@ use std::thread;
 
 use crate::audio::{
     engine::AudioEngine,
+    folder_cache,
     library,
     metadata,
     thumbs,
@@ -56,17 +57,6 @@ pub fn placeholder_cover(size: u32, radius: u32) -> slint::Image {
     to_slint(&img)
 }
 
-// Escanea la carpeta y devuelve las pistas encontradas.
-//
-// Las carátulas NO se decodifican aquí: la fila empieza con el hueco y la
-// miniatura se pide cuando la fila entra en pantalla (ver `CoverLoader`).
-// Decodificarlas todas costaba ~5-10 ms por pista.
-pub fn track_entries(dir: &Path) -> Vec<library::LibraryTrack> {
-    let mut tracks = Vec::new();
-    library::scan_folder(dir, |t| tracks.push(t));
-    tracks
-}
-
 // Convierte las pistas escaneadas en filas de Slint. Va en el hilo de la UI:
 // la imagen de Slint no se puede mandar entre hilos.
 pub fn to_track_entries(tracks: &[library::LibraryTrack]) -> Vec<TrackEntry> {
@@ -95,12 +85,79 @@ pub struct FolderView {
     pub tracks: Vec<library::LibraryTrack>,
 }
 
-// Construye FolderView para una ruta dada.
-pub fn folder_entries(dir: &Path) -> FolderView {
+// Fila lista para la UI a partir de un track cacheado. La carátula se
+// deja vacía: la pide `CoverLoader` cuando la fila entra en pantalla.
+pub fn cached_to_entry(track: &folder_cache::CachedTrack) -> TrackEntry {
+    TrackEntry {
+        title: track.title.clone().into(),
+        artist: track.artist.clone().into(),
+        file_name: track.file_name.clone().into(),
+        path: track.path.to_string_lossy().into_owned().into(),
+        cover: Default::default(),
+        has_cover: false,
+    }
+}
+
+// Resultado de abrir una carpeta: lo que se puede mostrar ya y lo que
+// todavía hay que leer con lofty (fase 2).
+pub struct FolderLoad {
+    pub view: FolderView,
+    pub entries: BTreeMap<String, folder_cache::CachedEntry>,
+    pub pending: Vec<(String, folder_cache::CachedEntry)>,
+}
+
+// Abre una carpeta usando la caché: solo `stat` de cada entrada, sin abrir
+// archivos de audio. Lo cacheado se puede mostrar de inmediato.
+pub fn folder_entries(dir: &Path) -> FolderLoad {
+    let rec = folder_cache::reconcile(dir);
     let parent = dir.parent().map(|p| p.to_path_buf());
-    let subdirs = library::list_subdirs(dir);
-    let tracks = track_entries(dir);
-    FolderView { current_path: dir.to_path_buf(), parent_path: parent, subdirs, tracks }
+    let subdirs = rec
+        .entries
+        .iter()
+        .filter(|(_, e)| e.is_dir)
+        .map(|(name, _)| dir.join(name))
+        .collect();
+    let tracks = rec
+        .entries
+        .values()
+        .filter_map(|e| e.track.as_ref())
+        .map(|t| library::LibraryTrack {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            file_name: t.file_name.clone(),
+            path: t.path.clone(),
+        })
+        .collect();
+    FolderLoad {
+        view: FolderView { current_path: dir.to_path_buf(), parent_path: parent, subdirs, tracks },
+        entries: rec.entries,
+        pending: rec.pending,
+    }
+}
+
+// Fase 2: lee los tags solo de los archivos nuevos/modificados. Devuelve las
+// filas para publicar en la UI y deja `entries` listo para guardar en caché.
+pub fn read_pending(
+    dir: &Path,
+    pending: Vec<(String, folder_cache::CachedEntry)>,
+    entries: &mut BTreeMap<String, folder_cache::CachedEntry>,
+) -> Vec<folder_cache::CachedTrack> {
+    let mut rows = Vec::new();
+    for (name, mut entry) in pending {
+        let path = dir.join(&name);
+        let (title, artist, duration_secs) = metadata::read_tags(&path);
+        let track = folder_cache::CachedTrack {
+            title,
+            artist,
+            file_name: name.clone(),
+            path,
+            duration_secs,
+        };
+        entry.track = Some(track.clone());
+        entries.insert(name, entry);
+        rows.push(track);
+    }
+    rows
 }
 
 // Pide las miniaturas de las filas visibles y las publica en el modelo
