@@ -5,12 +5,12 @@ import { EqPanel } from "eq_panel.slint";
 component RightTab inherits Rectangle {
     in-out property <int> tab: 0;
 
-    height: 34px;
+    height: 40px;
     background: transparent;
 
     HorizontalLayout {
         spacing: 6px;
-        padding-top: 8px;
+        padding: 8px;
         alignment: center;
 
         Rectangle {
@@ -103,12 +103,13 @@ export component NowPlaying inherits Rectangle {
     // Vista visible cuando no cabe todo (0=Player, 1=EQ).
     in-out property <int> tab: 0;
 
-    background: #10151b;
+    background: #0a0e13;
 
     if root.show-both: VerticalLayout {
         // Sin spacing: el Player mide justo su contenido y el EQ toma el resto.
         spacing: 0;
         Player {
+            vertical-stretch: 1;
             compact: true;
             track-title <=> root.track-title;
             track-artist <=> root.track-artist;

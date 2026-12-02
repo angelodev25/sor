@@ -14,7 +14,7 @@ export component AppWindow inherits Window {
     preferred-height: 600px;
     min-width: 800px;
     min-height: 600px;
-    background: #10151b;
+    background: #080a10;
 
     // ---- Estado global (lo que Rust controla directamente) ----
     in-out property <string> track-title: "Sin pista cargada";
@@ -28,7 +28,7 @@ export component AppWindow inherits Window {
     in-out property <bool> has-cover: false;
     // Vista actual según navbar/sidebar (0=Reproduciendo, 1=Biblioteca).
     // shortcut: Buscar/Ajustes aún no tienen vista, muestran Reproduciendo.
-    in-out property <int> current-view: 0;
+    in-out property <int> current-view: is-wide ? 1 : 0;
     // Tab de la columna derecha en modo ancho-bajo (0=Player, 1=EQ).
     in-out property <int> right-tab: 0;
 
@@ -39,9 +39,9 @@ export component AppWindow inherits Window {
     in-out property <int> selected-track: -1;
     in-out property <[SubdirEntry]> subdirs;
     in-out property <int> active-tab-index: 0;
-    in-out property <bool> show-back-arrow: false;
+    in-out property <bool> show-back-arrow: true;
     // La biblioteca está escaneando: se muestra el indicador de carga.
-    in-out property <bool> library-loading: false;
+    in-out property <bool> library-loading: true;
     // Posición de scroll de la Biblioteca, preservada al cambiar vistas.
     in-out property <length> library-scroll-y: 0px;
     in-out property <length> library-scroll-target-y: 0px;

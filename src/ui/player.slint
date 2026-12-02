@@ -45,7 +45,7 @@ export component Player inherits Rectangle {
     callback previous-track();
     callback next-track();
 
-    background: #10151b;
+    background: #0a0e13;
 
     VerticalLayout {
         alignment: center;
@@ -57,8 +57,8 @@ export component Player inherits Rectangle {
             alignment: center;
 
             Rectangle {
-                width: root.compact ? 160px : 260px;
-                height: root.compact ? 160px : 260px;
+                width: root.compact ? 200px : 280px;
+                height: root.compact ? 200px : 280px;
                 // Solo para el borde: el redondeo del contenido viene horneado
                 // en el alpha de la imagen (el software renderer no soporta
                 // `border-radius` + `clip`, y los gradientes de Slint lo ignoran).

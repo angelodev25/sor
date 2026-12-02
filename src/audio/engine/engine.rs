@@ -266,7 +266,6 @@ impl AudioEngine {
         // Soltar el viejo mata su ffmpeg y une su lector (ya silenciado por track_id).
         self.streamer = Some(streamer);
         controls.song_loaded.store(true, Ordering::Relaxed);
-        println!("Cancion cargada.");
         Ok(())
     }
 }

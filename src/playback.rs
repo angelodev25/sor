@@ -379,16 +379,21 @@ fn spawn_progress(ui_weak: slint::Weak<AppWindow>, ctx: PlaybackCtx, play_id: u6
             return;
         }
         if ctx.controls.song_ended.load(Ordering::Relaxed) {
-            // Fin natural: rebobina al principio y queda en pausa. Se marca
-            // como no cargada porque la fuente está agotada: el próximo play
-            // la relanza desde cero.
-            ctx.controls.rewind();
-            ctx.controls.paused.store(true, Ordering::Relaxed);
-            ctx.controls.song_loaded.store(false, Ordering::Relaxed);
-            let _ = ui_weak.upgrade_in_event_loop(|ui| {
+            let ui_weak_closure = ui_weak.clone();
+            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
                 ui.set_is_playing(false);
                 ui.set_progress(0.0);
                 ui.set_elapsed_label("00:00".into());
+
+                let tracks = ui.get_tracks();
+                let len = tracks.row_count();
+                if len == 0 { return; }
+                let current = ui.get_selected_track();
+                let next = if current < 0 { 0 } else { ((current as usize) + 1) % len } as i32;
+                let Some(track) = tracks.row_data(next as usize) else { return };
+
+                ui.set_selected_track(next);
+                start_track(PathBuf::from(track.path.as_str()), &ui, ui_weak_closure.clone(), &ctx);
             });
         } else {
             let _ = ui_weak.upgrade_in_event_loop(|ui| {
@@ -401,18 +406,21 @@ fn spawn_progress(ui_weak: slint::Weak<AppWindow>, ctx: PlaybackCtx, play_id: u6
 // Prepara la UI y pide la pista al hilo gestor (hilo de UI).
 pub fn start_track(path: PathBuf, ui: &AppWindow, ui_weak: slint::Weak<AppWindow>, ctx: &PlaybackCtx) {
     let play_id = ctx.generation.fetch_add(1, Ordering::Relaxed) + 1;
-    let duration = show_track_info(ui, &path);
-    ctx.controls.reset_progress(duration);
     ctx.controls.paused.store(false, Ordering::Relaxed);
     // song_ended en false para que la UI no crea que terminó antes de tiempo.
     ctx.controls.song_ended.store(false, Ordering::Relaxed);
     ui.set_is_loading(true);
-
+    
+    let duration = show_track_info(ui, &path);
+    ctx.controls.reset_progress(duration);
     let ctx_thread = ctx.clone();
     thread::spawn(move || {
         if ctx_thread.generation.load(Ordering::Relaxed) != play_id {
             return;
         }
+        // Ciclo para mantener la reproduccion. Al terminar una cancion automaticamente reproduce la siguiente en la cola de tracks. 
+        // Si la cola está vacía, se detiene y queda en pausa.
+
         // La petición viaja al gestor; si la cola está rota, informa en la UI.
         if ctx_thread.engine_cmd.send(EngineCmd::PlayTrack { path, track_id: play_id }).is_err() {
             if ctx_thread.generation.load(Ordering::Relaxed) == play_id {
