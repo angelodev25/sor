@@ -25,6 +25,7 @@ pub fn spawn_streamer(
     channels: u16,
     controls: Arc<Controls>,
     track_id: u64,
+    start_secs: f32,
 ) -> Result<(Consumer<f32>, Streamer), Box<dyn StdError>> {
     // convertir a PatBuff porque se movera al hilo
     let path: PathBuf = path.to_path_buf();
@@ -32,19 +33,23 @@ pub fn spawn_streamer(
     let capacity = RING_FRAMES * channels as usize;
     let (producer, consumer) = RingBuffer::<f32>::new(capacity);
 
-    // Lanzar ffmpeg
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel", "error",
-            "-nostdin",
-            "-i", path.to_str().ok_or("Invalid path")?,
-            "-f", "f32le", // salida en PCM float 32-bit little-endian crudo
-            "-acodec", "pcm_f32le",
-            "-ar", &sample_rate.to_string(), // remuestrea a sample_rate (swresample, alta calidad)
-            "-ac", &channels.to_string(), // rematrixa a `channels`
-            "pipe:1",
-        ])
+    // Lanzar ffmpeg. `-ss` va DESPUES de `-i` (seek de salida): con `-ss` antes
+    // de `-i`, en ffmpeg 4.4 ciertos m4a/mp4 con portada incrustada saltan ~20 s
+    // de audio a los ~10 s de empezar (el contenido deja de coincidir con la
+    // pista). Con `-ss` de salida el contenido es exacto desde cualquier punto;
+    // solo se agrega si se busca despues del inicio.
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    cmd.arg("-i").arg(path.to_str().ok_or("Invalid path")?);
+    if start_secs > 0.0 {
+        cmd.arg("-ss").arg(format!("{:.3}", start_secs));
+    }
+    cmd.args(["-f", "f32le"]) // salida en PCM float 32-bit little-endian crudo
+        .args(["-acodec", "pcm_f32le"])
+        .arg("-ar").arg(sample_rate.to_string()) // remuestrea a sample_rate (swresample, alta calidad)
+        .arg("-ac").arg(channels.to_string()) // rematrixa a `channels`
+        .arg("pipe:1");
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -60,11 +65,15 @@ pub fn spawn_streamer(
 
     // Hilo lector que lee de ffmpeg y empuja al buffer
     let handle = thread::spawn(move || {
-        reader_loop(stdout, producer, stop_thread, controls_thread);
-        // Solo la pista vigente señaliza el fin; la de una pista sustituida se calla.
-        if controls.current_track.load(Ordering::Relaxed) == track_id {
-            controls.song_loaded.store(false, Ordering::Relaxed);
-            controls.song_ended.store(true, Ordering::Relaxed);
+        reader_loop(stdout, producer, stop_thread.clone(), controls_thread.clone());
+        // Solo la pista vigente señaliza el fin; la de una pista sustituida se
+        // calla. Comprobar `stop` evita que el lector viejo de un seek en la
+        // misma pista marque song_ended al ser reemplazado.
+        if !stop_thread.load(Ordering::Relaxed)
+            && controls_thread.current_track.load(Ordering::Relaxed) == track_id
+        {
+            controls_thread.song_loaded.store(false, Ordering::Relaxed);
+            controls_thread.song_ended.store(true, Ordering::Relaxed);
         }
     });
 

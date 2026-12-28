@@ -37,11 +37,19 @@ UI Slint --Atomics--> mismo callback (sin locks)
 ```
 
 El `AudioEngine` vive en un hilo gestor propio (`cpal::Stream` no es `Send`)
-y recibe órdenes por canal (`PlayTrack { path, track_id }`). El callback lee
-siempre del `AudioSource` (`Mutex<Option<Consumer>>`); entre pistas hay
-silencio sin cortar el stream. Un contador de generación invalida hilos de
-progreso y lectores de pistas sustituidas; al cambiar de pista la cadena DSP
-se reconstruye virgen (la cola del tema anterior sonaba como golpe grave-medio).
+y recibe órdenes por canal (`PlayTrack { path, track_id }`, `Seek { seconds, track_id }`).
+El callback lee siempre del `AudioSource` (`Mutex<Option<Consumer>>`); entre
+pistas hay silencio sin cortar el stream. Un contador de generación invalida
+hilos de progreso y lectores de pistas sustituidas; al cambiar de pista la
+cadena DSP se reconstruye virgen (la cola del tema anterior sonaba como golpe
+grave-medio).
+
+**Seek con swap diferido:** la barra emite `seek-preview` mientras se arrastra
+(solo actualiza la etiqueta de tiempo) y `seek-committed` al soltar. El motor
+mantiene el `Consumer` viejo (con su ring ya decodificado) sonando, relanza
+`ffmpeg -i <ruta> -ss <destino>` (seek de salida) y prebufferiza ~150 ms antes de intercambiar el
+`Consumer`; así no hay silencio mientras arranca el proceso nuevo. Para
+destinos cerca del final el prebuffer espera como máximo 500 ms.
 
 ### Biblioteca (navegador de carpetas)
 
@@ -54,21 +62,21 @@ se reconstruye virgen (la cola del tema anterior sonaba como golpe grave-medio).
 
 | Archivo | Rol |
 |---|---|
-| `src/main.rs` | Arranque + estado compartido + presets iniciales + cableado de callbacks Slint (`navigate`, `go-back`, `tab-changed`, `open-folder`, `track-clicked`, `play-pause`) |
+| `src/main.rs` | Arranque + estado compartido + presets iniciales + cableado de callbacks Slint (`navigate`, `go-back`, `tab-changed`, `open-folder`, `track-clicked`, `play-pause`, `seek-preview`, `seek-committed`) |
 | `src/config.rs` | Persistencia de `LibraryConfig` (última carpeta visitada) en `~/.config/sor/library.json` |
 | `src/playback.rs` | Puente UI↔motor: `spawn_engine`, `start_track`, hilo de progreso (250 ms), `folder_entries()` (carpeta + padre + subcarpetas + pistas), filas y metadatos |
-| `src/audio/engine/engine.rs` | `AudioEngine`: abre dispositivo `cpal` (exige `f32` y estéreo), buffer ~25 ms redondeado a potencia de dos (mín. 512), stream persistente y cadena DSP |
+| `src/audio/engine/engine.rs` | `AudioEngine`: abre dispositivo `cpal` (exige `f32` y estéreo), `BufferSize::Default` (cpal pide periodo ~25 ms y buffer ~100 ms *near*), stream persistente y cadena DSP |
 | `src/audio/source.rs` | `AudioSource`: enchufe `Mutex<Option<Consumer>>` que el callback lee siempre |
-| `src/audio/loader/streamer.rs` | `spawn_streamer`: lanza `ffmpeg -f f32le -acodec pcm_f32le -ar <fs> -ac <ch> pipe:1`, hilo lector a ringbuffer `rtrb`. Al EOF espera a drenar la cola antes de señalizar el fin. `Drop` mata el proceso y une el hilo |
+| `src/audio/loader/streamer.rs` | `spawn_streamer`: lanza `ffmpeg -i <path> [-ss <secs>] -f f32le -acodec pcm_f32le -ar <fs> -ac <ch> pipe:1`, hilo lector a ringbuffer `rtrb`. Al EOF espera a drenar la cola antes de señalizar el fin (solo si no fue parado por un seek/cambio de pista). `Drop` mata el proceso y une el hilo |
 | `src/audio/library.rs` | `get_music_dir()`, `list_subdirs()`, `scan_folder`: escaneo no recursivo, 11 extensiones de audio, ordenado por nombre de archivo |
 | `src/audio/metadata.rs` | `read_metadata` con `lofty` (título/artista/duración/caratula) + `fmt_mmss` |
 | `src/audio/eq/three_band.rs` | `ThreeBandEQ`: HPF + crossover LR4 + EQ + compresores por banda |
 | `src/audio/eq/compressor.rs` | `Compressor` estéreo-link (detector = máx. \|L\|,\|R\|), envolvente attack/release exponencial |
 | `src/audio/eq/soft_clip.rs` | `SoftClipper` tanh, lineal bajo el umbral, asíntota a `ceiling = 0.98` |
 | `src/audio/engine/limiter.rs` | `Limiter` brickwall con lookahead (línea de retardo + envolvente asimétrica, ganancia común a L/R) |
-| `src/audio/controls.rs` | `Controls` (paused/song_loaded/song_ended/quit + `current_track`/`dsp_reset`/progreso) + `EqParams` + `LimiterParams` + `OutputParams`, todo atómico |
+| `src/audio/controls.rs` | `Controls` (paused/song_loaded/song_ended/quit + `current_track`/`dsp_reset`/`scrubbing`/`seek_pending`/progreso) + `EqParams` + `LimiterParams` + `OutputParams`, todo atómico |
 | `src/ui/app_window.slint` | `AppWindow`: layout `Navbar + (Player | EqPanel | Library)`, propiedades y callbacks |
-| `src/ui/player.slint`, `eq_panel.slint`, `knob.slint`, `navbar.slint` | Player (título/artista/progreso/caratula) con botones Anterior/Siguiente (`previous-track`, `next-track`) además de `play-pause`; panel de EQ, knob, nav. |
+| `src/ui/player.slint`, `eq_panel.slint`, `knob.slint`, `navbar.slint` | Player (título/artista/progreso/caratula) con barra-seek (`seek-preview`, `seek-committed`) y botones Anterior/Siguiente (`previous-track`, `next-track`) además de `play-pause`; panel de EQ, knob, nav. |
 | `src/ui/library.slint`, `library_row.slint` | Biblioteca navegador (barra + pestañas + lista) y fila (carátula/título/artista/archivo). Props: `scroll-y`, `scroll-target-y` (bind desde AppWindow para preservar posición al cambiar vistas). Callbacks: `navigate`, `go-back`, `tab-changed`. |
 | `build.rs` | Compila `app_window.slint` con `slint-build` + librería de iconos `lucide` |
 
@@ -102,7 +110,8 @@ limiter hacen bypass de cada etapa.
 ## UI (Slint)
 
 - `Player`: título, artista, carátula (o icono `HeadphonesIcon` por defecto),
-  play/pause, barra de progreso + tiempos, estados `is-loading` / `is-playing`.
+  play/pause, barra de progreso + tiempos (click/arrastre para hacer seek),
+  estados `is-loading` / `is-playing`.
   Nota: `MusicIcon` de lucide no se rasteriza con el backend FemtoVG+MESA
   (solo se ve en la preview de Slint); por eso el placeholder usa
   `HeadphonesIcon`.
@@ -176,7 +185,6 @@ botón play reanuda o arranca la pista seleccionada (o la primera de la lista).
 2. ~~Mostrar título / artista / carátula / progreso~~ (hecho vía `lofty` + contador de frames).
 3. ~~Persistencia de última carpeta~~ (hecho: `~/.config/sor/library.json`).
 4. Presets de EQ guardables (el actual + flat + alguno más).
-5. Seek en la barra de progreso (hoy solo muestra; el hilo espera a
-   `song_ended` o `quit`).
+5. ~~Seek en la barra de progreso~~ (hecho: click/arrastre, swap diferido con prebuffer de `ffmpeg -i ... -ss`).
 6. Pulir `Navbar` (hoy sin efecto) o quitarla si no aporta.
 7. Escaneo recursivo (hoy solo una carpeta por nivel, no recursivo).

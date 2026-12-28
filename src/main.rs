@@ -12,7 +12,7 @@ mod ui;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use ui::{AppWindow, TrackEntry};
 
-use crate::audio::{folder_cache, Controls, EqParams, LimiterParams, OutputParams};
+use crate::audio::{folder_cache, metadata, Controls, EqParams, LimiterParams, OutputParams};
 use crate::config::LibraryConfig;
 use crate::playback::{cached_to_entry, placeholder_cover, spawn_engine, start_track, folder_entries, read_pending, to_track_entries, CoverLoader, FolderView};
 use crate::audio::library::get_music_dir;
@@ -439,6 +439,49 @@ fn main() -> Result<(), Box<dyn StdError>> {
             let Some(track) = tracks.row_data(idx as usize) else { return };
             ui.set_selected_track(idx as i32);
             start_track(PathBuf::from(track.path.as_str()), &ui, ui_handle_next.clone(), &ctx_next);
+        });
+    }
+
+    // Seek de la barra de progreso: preview mientras se arrastra y seek
+    // efectivo al soltar. En ambos casos, sin pista cargada la barra vuelve
+    // a la posición real.
+    {
+        let ui_handle_seek_preview = ui.as_weak();
+        let ctx_seek_preview = ctx.clone();
+        ui.on_seek_preview(move |ratio| {
+            let Some(ui) = ui_handle_seek_preview.upgrade() else { return };
+            let controls = &ctx_seek_preview.controls;
+            let duration = ctx_seek_preview.duration_secs();
+            if ui.get_is_loading()
+                || !controls.song_loaded.load(Ordering::Relaxed)
+                || duration <= 0.0
+            {
+                ui.set_progress(ctx_seek_preview.progress_ratio());
+                return;
+            }
+            controls.scrubbing.store(true, Ordering::Relaxed);
+            let secs = ratio.clamp(0.0, 1.0) * duration;
+            ui.set_elapsed_label(metadata::fmt_mmss(secs).into());
+        });
+    }
+    {
+        let ui_handle_seek_commit = ui.as_weak();
+        let ctx_seek_commit = ctx.clone();
+        ui.on_seek_committed(move |ratio| {
+            let Some(ui) = ui_handle_seek_commit.upgrade() else { return };
+            let controls = &ctx_seek_commit.controls;
+            controls.scrubbing.store(false, Ordering::Relaxed);
+            let duration = ctx_seek_commit.duration_secs();
+            if ui.get_is_loading()
+                || !controls.song_loaded.load(Ordering::Relaxed)
+                || duration <= 0.0
+            {
+                ui.set_progress(ctx_seek_commit.progress_ratio());
+                return;
+            }
+            let secs = ratio.clamp(0.0, 1.0) * duration;
+            ui.set_elapsed_label(metadata::fmt_mmss(secs).into());
+            ctx_seek_commit.seek(secs);
         });
     }
 

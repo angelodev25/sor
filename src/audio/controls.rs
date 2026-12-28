@@ -14,6 +14,11 @@ pub struct Controls {
     // Al cambiar de pista el callback reconstruye la cadena DSP virgen
     // (colas de biquads y lookahead del limiter), sin memoria del tema viejo.
     pub dsp_reset: AtomicBool,
+    // El usuario está arrastrando la barra: el hilo de progreso no pisa la UI.
+    pub scrubbing: AtomicBool,
+    // Hay un seek en curso (ffmpeg nuevo arrancando/prebuferizando): el hilo
+    // de progreso sigue sin pisar la barra hasta que el motor haga el swap.
+    pub seek_pending: AtomicBool,
 }
 
 impl Controls {
@@ -27,12 +32,20 @@ impl Controls {
             duration_secs: AtomicU32::new(f32::to_bits(0.0)),
             current_track: AtomicU64::new(0),
             dsp_reset: AtomicBool::new(false),
+            scrubbing: AtomicBool::new(false),
+            seek_pending: AtomicBool::new(false),
         }
     }
 
     pub fn reset_progress(&self, duration_secs: f32) {
         self.frames_played.store(0, Ordering::Relaxed);
         self.duration_secs.store(f32::to_bits(duration_secs), Ordering::Relaxed);
+        self.scrubbing.store(false, Ordering::Relaxed);
+        self.seek_pending.store(false, Ordering::Relaxed);
+    }
+
+    pub fn duration(&self) -> f32 {
+        f32::from_bits(self.duration_secs.load(Ordering::Relaxed))
     }
 
     // Rebobina al principio conservando la duración (fin natural en pausa).
@@ -41,7 +54,7 @@ impl Controls {
     }
 
     pub fn progress(&self, sample_rate: u32) -> (f32, f32) {
-        let duration = f32::from_bits(self.duration_secs.load(Ordering::Relaxed));
+        let duration = self.duration();
         let elapsed = self.frames_played.load(Ordering::Relaxed) as f32 / sample_rate.max(1) as f32;
         let ratio = if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) } else { 0.0 };
         (ratio, elapsed)

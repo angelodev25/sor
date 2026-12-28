@@ -44,6 +44,8 @@ export component Player inherits Rectangle {
     callback play-pause();
     callback previous-track();
     callback next-track();
+    callback seek-preview(float);
+    callback seek-committed(float);
 
     background: #0a0e13;
 
@@ -132,7 +134,10 @@ export component Player inherits Rectangle {
                 horizontal-stretch: 1;
                 minimum: 0;
                 maximum: 1;
+                enabled: !root.is-loading;
                 value <=> root.progress;
+                changed(v) => { root.seek-preview(v); }
+                released(v) => { root.seek-committed(v); }
             }
 
             Text {

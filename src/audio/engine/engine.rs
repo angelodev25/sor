@@ -1,8 +1,10 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::error::Error as StdError;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::audio::eq::{ThreeBandEQ, SoftClipper};
 use crate::audio::engine::Limiter;
@@ -20,6 +22,8 @@ pub struct AudioEngine {
     stream: Option<cpal::Stream>,
     streamer: Option<Streamer>,
     source: Arc<AudioSource>,
+    // Ruta de la pista actual: el seek relanza ffmpeg sobre ella.
+    current_path: Option<PathBuf>,
 }
 
 impl AudioEngine {
@@ -37,18 +41,15 @@ impl AudioEngine {
             ).into());
         }
         
-        // Tamaño del buffer de cpal en funcion del sample rate, redondeando a potencia de dos para mejor compatibilidad con
-        // backends de audio
-        // En 44100 dara 1024 o 2048 frames (de 10-46ms).
-        let target_ms = 25.0;
-        let sample_rate = default_cfg.sample_rate().0;
-        let frames = ((sample_rate as f32) * target_ms / 1000.0) as u32;
-        let buffer_frames = frames.next_power_of_two().max(512);
-        println!("Buffer frames: {} Frames requeridos: {}", buffer_frames, frames);
+        // Un BufferSize::Fixed exacto en frames falla en cadenas ALSA con
+        // resampleo (p. ej. default -> plug -> dmix a 48000) cuando el buffer
+        // no es multiplo del periodo resultante. BufferSize::Default deja que
+        // cpal pida period_time_near ~25 ms y buffer_time_near ~100 ms, y que
+        // ALSA elija frames validos para cualquier dispositivo.
         let stream_config = cpal::StreamConfig {
             channels: default_cfg.channels(),
             sample_rate: default_cfg.sample_rate(),
-            buffer_size: cpal::BufferSize::Fixed(buffer_frames),
+            buffer_size: cpal::BufferSize::Default,
         };
 
         Ok(Self {
@@ -57,6 +58,7 @@ impl AudioEngine {
             stream: None,
             streamer: None,
             source: Arc::new(AudioSource::new()),
+            current_path: None,
         })
     }
 
@@ -257,7 +259,11 @@ impl AudioEngine {
         let fs = self.sample_rate();
         let channels = self.stream_config.channels as usize;
         controls.current_track.store(track_id, Ordering::Relaxed);
-        let (consumer, streamer) = spawn_streamer(path, fs, channels as u16, controls.clone(), track_id)?;
+        // Reinicia el progreso aquí también: un Seek viejo pudo aterrizar en
+        // el gestor después de que la UI ya había reseteado la pista nueva.
+        controls.frames_played.store(0, Ordering::Relaxed);
+        controls.seek_pending.store(false, Ordering::Relaxed);
+        let (consumer, streamer) = spawn_streamer(path, fs, channels as u16, controls.clone(), track_id, 0.0)?;
         {
             let mut src = self.source.lock();
             *src = Some(consumer);
@@ -265,7 +271,62 @@ impl AudioEngine {
         }
         // Soltar el viejo mata su ffmpeg y une su lector (ya silenciado por track_id).
         self.streamer = Some(streamer);
+        self.current_path = Some(path.to_path_buf());
         controls.song_loaded.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    // Seek con swap diferido: el Consumer viejo (que conserva el ring ya
+    // decodificado) sigue sonando mientras el ffmpeg nuevo arranca y se
+    // prebufferiza. Recién con datos listos se reemplaza la fuente, así no
+    // hay silencio durante el arranque del proceso.
+    pub fn seek(&mut self, seconds: f32, controls: &Arc<Controls>) -> Result<(), Box<dyn StdError>> {
+        let fs = self.sample_rate();
+        let channels = self.stream_config.channels as usize;
+        let path = self.current_path.clone().ok_or("No hay pista cargada")?;
+        let track_id = controls.current_track.load(Ordering::Relaxed);
+        let duration = controls.duration();
+        let target = if duration > 0.0 {
+            seconds.clamp(0.0, duration)
+        } else {
+            seconds.max(0.0)
+        };
+
+        // Matar el ffmpeg viejo no vacía su ring: el Consumer en AudioSource
+        // sigue reproduciendo lo ya decodificado hasta el swap.
+        self.streamer = None;
+
+        controls.song_ended.store(false, Ordering::Relaxed);
+        controls.song_loaded.store(true, Ordering::Relaxed);
+        let (consumer, streamer) = spawn_streamer(
+            &path, fs, channels as u16, controls.clone(), track_id, target,
+        )?;
+
+        // Prebuffer ~150 ms para que el nuevo consumidor no arranque con underrun.
+        let prebuffer_samples = (fs as usize * 150 / 1000) * channels;
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while consumer.slots() < prebuffer_samples {
+            if controls.quit.load(Ordering::Relaxed)
+                || controls.song_ended.load(Ordering::Relaxed)
+                || Instant::now() >= deadline
+            {
+                break;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        let target_frames = (target as f64 * fs as f64).round() as u64;
+        {
+            // Todo el estado del swap bajo el mismo lock que usa el callback:
+            // así el primer bloque del consumer nuevo ya cuenta desde
+            // target_frames y resetea la cadena DSP virgen.
+            let mut src = self.source.lock();
+            controls.frames_played.store(target_frames, Ordering::Relaxed);
+            controls.dsp_reset.store(true, Ordering::Relaxed);
+            *src = Some(consumer);
+            controls.seek_pending.store(false, Ordering::Relaxed);
+        }
+        self.streamer = Some(streamer);
         Ok(())
     }
 }

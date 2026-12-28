@@ -77,6 +77,8 @@ export component NowPlaying inherits Rectangle {
     callback play-pause();
     callback previous-track();
     callback next-track();
+    callback seek-preview(float);
+    callback seek-committed(float);
 
     // --- EQ (mismas props que EqPanel) ---
     in-out property <float> low-gain;
@@ -123,6 +125,8 @@ export component NowPlaying inherits Rectangle {
             play-pause => { root.play-pause(); }
                 previous-track => { root.previous-track(); }
                 next-track => { root.next-track(); }
+                seek-preview(v) => { root.seek-preview(v); }
+                seek-committed(v) => { root.seek-committed(v); }
         }
 
         EqPanel {
@@ -171,6 +175,8 @@ export component NowPlaying inherits Rectangle {
             play-pause => { root.play-pause(); }
                 previous-track => { root.previous-track(); }
                 next-track => { root.next-track(); }
+                seek-preview(v) => { root.seek-preview(v); }
+                seek-committed(v) => { root.seek-committed(v); }
         }
 
         if root.tab != 0: EqPanel {

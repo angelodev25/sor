@@ -9,4 +9,4 @@ docker run --rm -v "$PWD":/src -w /src \
   -e RUSTUP_HOME=/usr/local/rustup \
   -e CARGO_HOME=/usr/local/cargo \
   -e CARGO_TARGET_DIR=/target \
-  ubuntu:22.04 bash -c "rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && apt-get install -y curl build-essential mold ffmpeg libasound2-dev pkg-config make libfontconfig1-dev libfreetype6-dev && (command -v rustup >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal) && cargo build --release -j\$(nproc) && cp /target/release/sor /src/target/release/sor"
+  ubuntu:22.04 bash -c "rm -f /etc/apt/apt.conf.d/docker-clean && apt-get update && apt-get install -y curl build-essential mold ffmpeg libasound2-dev pkg-config make libfontconfig1-dev libfreetype6-dev && (command -v rustup >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal) && cargo build --release -j\$(nproc) && mkdir -p /src/target/release && cp /target/release/sor /src/target/release/sor"

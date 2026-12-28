@@ -285,6 +285,7 @@ fn show_track_info(ui: &AppWindow, path: &Path) -> f32 {
 
 enum EngineCmd {
     PlayTrack { path: PathBuf, track_id: u64 },
+    Seek { seconds: f32, track_id: u64 },
 }
 
 #[derive(Clone)]
@@ -293,6 +294,26 @@ pub struct PlaybackCtx {
     sample_rate: u32,
     pub controls: Arc<Controls>,
     pub generation: Arc<AtomicU64>,
+}
+
+impl PlaybackCtx {
+    pub fn progress_ratio(&self) -> f32 {
+        self.controls.progress(self.sample_rate).0
+    }
+
+    pub fn duration_secs(&self) -> f32 {
+        self.controls.duration()
+    }
+
+    // Pide un seek al gestor del motor. El hilo de progreso queda en pausa
+    // (`seek_pending`) hasta que el motor termine el swap diferido.
+    pub fn seek(&self, seconds: f32) {
+        let track_id = self.controls.current_track.load(Ordering::Relaxed);
+        self.controls.seek_pending.store(true, Ordering::Relaxed);
+        if self.engine_cmd.send(EngineCmd::Seek { seconds, track_id }).is_err() {
+            self.controls.seek_pending.store(false, Ordering::Relaxed);
+        }
+    }
 }
 
 // Crea el motor en su hilo gestor y abre el stream una vez para toda la
@@ -333,6 +354,17 @@ pub fn spawn_engine(
                         eprintln!("Error al arrancar pista: {e}");
                     }
                 }
+                EngineCmd::Seek { seconds, track_id } => {
+                    if thread_controls.current_track.load(Ordering::Relaxed) == track_id {
+                        if let Err(e) = engine.seek(seconds, &thread_controls) {
+                            eprintln!("Error al buscar posición: {e}");
+                            thread_controls.seek_pending.store(false, Ordering::Relaxed);
+                        }
+                    } else {
+                        // Comando de una pista que ya fue sustituida.
+                        thread_controls.seek_pending.store(false, Ordering::Relaxed);
+                    }
+                }
             }
         }
     });
@@ -361,16 +393,22 @@ fn spawn_progress(ui_weak: slint::Weak<AppWindow>, ctx: PlaybackCtx, play_id: u6
             && !ctx.controls.song_ended.load(Ordering::Relaxed)
             && !ctx.controls.quit.load(Ordering::Relaxed)
         {
-            let (ratio, elapsed) = ctx.controls.progress(ctx.sample_rate);
-            let label = metadata::fmt_mmss(elapsed);
-            // Solo toca la UI cuando el segundo cambió: cada set repinta la
-            // vista de reproducción (~30% CPU a 4 Hz en software).
-            if label != last_label {
-                last_label = label.clone();
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_progress(ratio);
-                    ui.set_elapsed_label(label.into());
-                });
+            // Mientras el usuario arrastra la barra o el motor está haciendo
+            // el swap de un seek, la UI manda: no se pisa barra ni etiqueta.
+            let busy = ctx.controls.scrubbing.load(Ordering::Relaxed)
+                || ctx.controls.seek_pending.load(Ordering::Relaxed);
+            if !busy {
+                let (ratio, elapsed) = ctx.controls.progress(ctx.sample_rate);
+                let label = metadata::fmt_mmss(elapsed);
+                // Solo toca la UI cuando el segundo cambió: cada set repinta la
+                // vista de reproducción (~30% CPU a 4 Hz en software).
+                if label != last_label {
+                    last_label = label.clone();
+                    let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+                        ui.set_progress(ratio);
+                        ui.set_elapsed_label(label.into());
+                    });
+                }
             }
             thread::sleep(std::time::Duration::from_millis(250));
         }

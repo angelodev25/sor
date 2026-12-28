@@ -83,6 +83,8 @@ export component AppWindow inherits Window {
     callback tab-changed(int);
     callback previous-track();
     callback next-track();
+    callback seek-preview(float);
+    callback seek-committed(float);
     // Posición del scroll y alto visible de la biblioteca: Rust carga las
     // miniaturas de las carátulas que se ven.
     callback covers-requested(length, length);
@@ -137,6 +139,8 @@ export component AppWindow inherits Window {
                 play-pause => { root.play-pause(); }
                 previous-track => { root.previous-track(); }
                 next-track => { root.next-track(); }
+                seek-preview(v) => { root.seek-preview(v); }
+                seek-committed(v) => { root.seek-committed(v); }
             }
 
             // El EqPanel tiene ancho fijo y ocupa todo el alto disponible
@@ -231,6 +235,8 @@ export component AppWindow inherits Window {
             play-pause => { root.play-pause(); }
             previous-track => { root.previous-track(); }
             next-track => { root.next-track(); }
+            seek-preview(v) => { root.seek-preview(v); }
+            seek-committed(v) => { root.seek-committed(v); }
 
             low-gain       <=> root.eq-low-gain;
             low-shelf      <=> root.eq-low-shelf;
