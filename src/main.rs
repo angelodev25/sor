@@ -1,21 +1,60 @@
 use std::error::Error as StdError;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 mod audio;
 mod config;
 mod playback;
 mod ui;
 
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use ui::{AppWindow, TrackEntry};
 
 use crate::audio::{folder_cache, metadata, Controls, EqParams, LimiterParams, OutputParams};
-use crate::config::LibraryConfig;
+use crate::config::{EqConfig, LibraryConfig};
 use crate::playback::{cached_to_entry, placeholder_cover, spawn_engine, start_track, folder_entries, read_pending, to_track_entries, CoverLoader, FolderView};
 use crate::audio::library::get_music_dir;
+
+// Debounce de guardado del EQ: se guarda 500 ms después del último cambio.
+const EQ_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+// Vuelca la configuración del EQ a las propiedades de la UI.
+fn apply_eq_to_ui(ui: &AppWindow, cfg: &EqConfig) {
+    ui.set_eq_low_gain(cfg.low_gain);
+    ui.set_eq_low_shelf(cfg.low_shelf);
+    ui.set_eq_low_resonance(cfg.low_resonance);
+    ui.set_eq_mid_gain(cfg.mid_gain);
+    ui.set_eq_mid_body(cfg.mid_body);
+    ui.set_eq_mid_presence(cfg.mid_presence);
+    ui.set_eq_high_gain(cfg.high_gain);
+    ui.set_eq_high_shelf(cfg.high_shelf);
+    ui.set_eq_high_air(cfg.high_air);
+    ui.set_eq_master_gain(cfg.master_gain);
+    ui.set_eq_limiter_enabled(cfg.limiter_enabled);
+    ui.set_eq_limiter_ceiling(cfg.limiter_ceiling);
+    ui.set_eq_volume(cfg.volume);
+    ui.set_soft_clip_enabled(cfg.soft_clip_enabled);
+    ui.set_soft_clipping(cfg.soft_clip_coeff);
+}
+
+// Reinicia el debounce: el guardado ocurre 500 ms después del último cambio.
+fn schedule_eq_save(
+    timer: &Timer,
+    eq: &Arc<EqParams>,
+    lim: &Arc<LimiterParams>,
+    out: &Arc<OutputParams>,
+) {
+    let eq = eq.clone();
+    let lim = lim.clone();
+    let out = out.clone();
+    timer.start(TimerMode::SingleShot, EQ_SAVE_DEBOUNCE, move || {
+        EqConfig::from_params(&eq, &lim, &out).save();
+    });
+}
 
 // Actualiza la UI con el contenido de una carpeta.
 fn apply_folder_view(
@@ -170,45 +209,22 @@ fn main() -> Result<(), Box<dyn StdError>> {
     let eq_params = Arc::new(EqParams::new());
     let limiter_params = Arc::new(LimiterParams::new());
     let output_params = Arc::new(OutputParams::new());
-    output_params.set_volume(0.75);          // volumen de escucha inicial
-    output_params.soft_clip_enabled.store(true, Ordering::Relaxed);
-    output_params.soft_clip_coeff.store(f32::to_bits(-1.2), Ordering::Relaxed);
 
-    // Establecer valores inciales del EQ
-    //
-    // Esta es la configuracion que me dio el mejor sonido en mi equipo hasta ahora.
-    // Nota, mi equipo de sonido es bastante modesto, para ti puede ser una configuracion muy diferente.
-    eq_params.set(&eq_params.low_gain, 1.9);
-    eq_params.set(&eq_params.low_resonance, 6.0);
-    eq_params.set(&eq_params.low_shelf, 4.0);
-    eq_params.set(&eq_params.mid_gain, 1.0);
-    eq_params.set(&eq_params.mid_presence, 2.0);
-    eq_params.set(&eq_params.mid_body, 1.0);
-    eq_params.set(&eq_params.high_gain, 2.8);
-    eq_params.set(&eq_params.high_shelf, 4.0);
-    eq_params.set(&eq_params.high_air, 6.0);
-    eq_params.set(&eq_params.master_gain, 0.72);
+    // Configuración del EQ persistida en ~/.config/sor/eq.json.
+    // Si no existe o está corrupta, se usan los defaults de EqConfig.
+    let eq_config = EqConfig::load();
+    eq_config.apply_to_params(&eq_params, &limiter_params, &output_params);
+    apply_eq_to_ui(&ui, &eq_config);
 
-    // Sincronizar valores iniciales a la UI.
-    ui.set_eq_low_gain(1.9);
-    ui.set_eq_low_shelf(4.0);
-    ui.set_eq_low_resonance(6.0);
-    ui.set_eq_mid_gain(1.0);
-    ui.set_eq_mid_body(1.0);
-    ui.set_eq_mid_presence(2.0);
-    ui.set_eq_high_gain(2.8);
-    ui.set_eq_high_shelf(4.0);
-    ui.set_eq_high_air(6.0);
-    ui.set_eq_master_gain(0.72);
-    ui.set_soft_clip_enabled(false);
-    ui.set_soft_clipping(-1.2);
-    ui.set_eq_limiter_enabled(true);
-    ui.set_eq_limiter_ceiling(1.5);
-    ui.set_eq_volume(1.0);
+    // Timer del debounce (500 ms) para guardar cambios del panel EQ.
+    let eq_save_timer = Rc::new(Timer::default());
 
     {
         let ui_handle_eq = ui.as_weak();
         let eq_params_eq = eq_params.clone();
+        let lim_params_save = limiter_params.clone();
+        let out_params_save = output_params.clone();
+        let eq_timer = eq_save_timer.clone();
         ui.on_eq_changed(move || {
             if let Some(ui) = ui_handle_eq.upgrade() {
                 eq_params_eq.set(&eq_params_eq.low_gain, ui.get_eq_low_gain());
@@ -221,6 +237,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
                 eq_params_eq.set(&eq_params_eq.high_shelf, ui.get_eq_high_shelf());
                 eq_params_eq.set(&eq_params_eq.high_air, ui.get_eq_high_air());
                 eq_params_eq.set(&eq_params_eq.master_gain, ui.get_eq_master_gain());
+                schedule_eq_save(&eq_timer, &eq_params_eq, &lim_params_save, &out_params_save);
             }
         });
     }
@@ -229,10 +246,13 @@ fn main() -> Result<(), Box<dyn StdError>> {
         let ui_handle_lim = ui.as_weak();
         let output_lim = output_params.clone();
         let lim_params_clone = limiter_params.clone();
+        let eq_params_save = eq_params.clone();
+        let eq_timer = eq_save_timer.clone();
         ui.on_limiter_changed(move || {
             if let Some(ui) = ui_handle_lim.upgrade() {
                 output_lim.limiter_enabled.store(ui.get_eq_limiter_enabled(), Ordering::Relaxed);
                 lim_params_clone.ceiling.store(f32::to_bits(ui.get_eq_limiter_ceiling()), Ordering::Relaxed);
+                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_clone, &output_lim);
             }
         });
     }
@@ -240,6 +260,9 @@ fn main() -> Result<(), Box<dyn StdError>> {
     {
         let ui_handle_vol = ui.as_weak();
         let out_params = output_params.clone();
+        let eq_params_save = eq_params.clone();
+        let lim_params_save = limiter_params.clone();
+        let eq_timer = eq_save_timer.clone();
         ui.on_output_changed(move || {
             if let Some(ui) = ui_handle_vol.upgrade() {
                 out_params.set_volume(ui.get_eq_volume());
@@ -247,6 +270,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
                     .store(f32::to_bits(ui.get_soft_clipping()), Ordering::Relaxed);
                 out_params.soft_clip_enabled
                     .store(ui.get_soft_clip_enabled(), Ordering::Relaxed);
+                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_save, &out_params);
             }
         });
     }
@@ -272,6 +296,11 @@ fn main() -> Result<(), Box<dyn StdError>> {
             covers_req.request(&ui, first, last);
         });
     }
+
+    // Copias para el guardado final al cerrar (después de ui.run()).
+    let eq_final = eq_params.clone();
+    let lim_final = limiter_params.clone();
+    let out_final = output_params.clone();
 
     // Motor en su hilo gestor + stream persistente. Falla rápido si no hay audio.
     let ctx = spawn_engine(controls, eq_params, limiter_params, output_params)?;
@@ -520,5 +549,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
     
     println!("Ventana lista, ejecutando UI...");
     ui.run()?;
+    // Flush final si había un guardado pendiente del debounce.
+    EqConfig::from_params(&eq_final, &lim_final, &out_final).save();
     Ok(())
 }

@@ -26,6 +26,8 @@ para escuchar música, sin la complejidad de una cabina DJ.
   HE-AACv2, FLAC, Opus, WAV, ALAC…).
 - UI en Slint: reproductor + panel de EQ con 9 perillas, drive, volumen,
   clip y techo del limitador, con toggles + vista de biblioteca navegador.
+- Configuración del panel EQ persistida en `~/.config/sor/eq.json`: se carga al
+  arrancar y se guarda con debounce de 500 ms en cada cambio.
 
 ## Arquitectura
 
@@ -62,8 +64,8 @@ destinos cerca del final el prebuffer espera como máximo 500 ms.
 
 | Archivo | Rol |
 |---|---|
-| `src/main.rs` | Arranque + estado compartido + presets iniciales + cableado de callbacks Slint (`navigate`, `go-back`, `tab-changed`, `open-folder`, `track-clicked`, `play-pause`, `seek-preview`, `seek-committed`) |
-| `src/config.rs` | Persistencia de `LibraryConfig` (última carpeta visitada) en `~/.config/sor/library.json` |
+| `src/main.rs` | Arranque + estado compartido + carga/aplicación de `EqConfig` + guardado con debounce (500 ms) + cableado de callbacks Slint (`navigate`, `go-back`, `tab-changed`, `open-folder`, `track-clicked`, `play-pause`, `seek-preview`, `seek-committed`) |
+| `src/config.rs` | Persistencia en `~/.config/sor/`: `LibraryConfig` (`library.json`, última carpeta) y `EqConfig` (`eq.json`, EQ/drive/limiter/soft-clip/volumen; escritura atómica) |
 | `src/playback.rs` | Puente UI↔motor: `spawn_engine`, `start_track`, hilo de progreso (250 ms), `folder_entries()` (carpeta + padre + subcarpetas + pistas), filas y metadatos |
 | `src/audio/engine/engine.rs` | `AudioEngine`: abre dispositivo `cpal` (exige `f32` y estéreo), `BufferSize::Default` (cpal pide periodo ~25 ms y buffer ~100 ms *near*), stream persistente y cadena DSP |
 | `src/audio/source.rs` | `AudioSource`: enchufe `Mutex<Option<Consumer>>` que el callback lee siempre |
@@ -97,11 +99,13 @@ Orden por muestra estéreo, en `engine.rs` → `three_band.rs`:
 4. **Mezcla + `master_gain`** (lineal, perilla "Drive" 0–1.5).
 5. **Soft clipper tanh** (`soft_clip.rs`): bajo el umbral pasa intacto; por
    encima comprime hacia `ceiling = 0.98`. Umbral configurable en dB desde la
-   UI (perilla "Clip", por defecto −1.2 dB en `main.rs`).
+   UI (perilla "Clip", por defecto 0 dB; desactivado por defecto).
 6. **Limitador lookahead** (`limiter.rs`, `engine.rs`): 7 ms lookahead,
    2 ms attack, 80 ms release. Techo configurable en dB desde la UI
-   (perilla "Techo", por defecto 1.5 dB en `main.rs`).
-7. **Volumen final** (lineal 0–1, por defecto 0.75).
+   (perilla "Techo", por defecto +2 dB; activado por defecto).
+7. **Volumen final** (lineal 0–1, por defecto 1.0).
+
+Defaults del panel EQ: las 9 bandas en 0 dB y Drive en 0.7 (`EqConfig::default`).
 
 Los biquads solo se reconstruyen cuando su valor cambia (comparación contra
 caché en el callback, `engine.rs`). Los toggles de EQ / soft-clip /
@@ -184,7 +188,7 @@ botón play reanuda o arranca la pista seleccionada (o la primera de la lista).
 1. ~~Selector de archivos en la UI~~ (hecho: navegador de carpetas con pestañas + play por fila).
 2. ~~Mostrar título / artista / carátula / progreso~~ (hecho vía `lofty` + contador de frames).
 3. ~~Persistencia de última carpeta~~ (hecho: `~/.config/sor/library.json`).
-4. Presets de EQ guardables (el actual + flat + alguno más).
+4. Presets de EQ guardables (flat + varios); la config actual ya persiste en `eq.json`.
 5. ~~Seek en la barra de progreso~~ (hecho: click/arrastre, swap diferido con prebuffer de `ffmpeg -i ... -ss`).
 6. Pulir `Navbar` (hoy sin efecto) o quitarla si no aporta.
 7. Escaneo recursivo (hoy solo una carpeta por nivel, no recursivo).
