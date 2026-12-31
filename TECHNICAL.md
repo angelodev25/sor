@@ -133,22 +133,5 @@ limiter hacen bypass de cada etapa.
 
 ## Preset inicial
 
-En `main.rs`. Es el ajuste que mejor suena en el equipo del autor
-(modesto — en otro equipo puede pedir valores distintos):
-
-```rust
-low_gain 1.9, low_resonance 6.0, low_shelf 4.0,
-mid_gain 1.0, mid_presence 2.0, mid_body 1.0,
-high_gain 2.8, high_shelf 4.0, high_air 6.0,
-master_gain 0.72, volumen 0.75, clip -1.2 dB, techo +1.5 dB
-```
-
-## Roadmap realista (corto plazo)
-
-1. ~~Selector de archivos en la UI~~ (hecho: navegador de carpetas con pestañas + play por fila).
-2. ~~Mostrar título / artista / carátula / progreso~~ (hecho vía `lofty` + contador de frames).
-3. ~~Persistencia de última carpeta~~ (hecho: `~/.config/sor/library.json`).
-4. Presets de EQ guardables (flat + varios); la config actual ya persiste en `eq.json`.
-5. ~~Seek en la barra de progreso~~ (hecho: click/arrastre, swap diferido con prebuffer de `ffmpeg -i ... -ss`).
-6. Pulir `Navbar` (hoy sin efecto) o quitarla si no aporta.
-7. Escaneo recursivo (hoy solo una carpeta por nivel, no recursivo).
+Todas las perillas de EQ en 0 por defecto. Volumen 1,0 (100%). Drive 0,7. Clipper desactivado por defecto.
+Limitador +2db y activado por defecto

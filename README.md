@@ -1,10 +1,10 @@
 # Sor — música con calidad
 
-Reproductor de música en Rust. Nace de la calidad de salida de Mixxx con buena
-ecualización: el objetivo es esa pegada y claridad, pero en una app sencilla
-para escuchar música, sin la complejidad de una cabina DJ.
+Reproductor de música construido en Rust. Nace de la calidad de audio de salida de Mixxx con buena
+ecualización: el objetivo es replicar esa calidad, pero en una app sencilla
+para escuchar música sin la complejidad de una cabina DJ.
 
-## Versión actual (v0.4.0: biblioteca navegador + persistencia)
+## Versión actual (v0.5.0)
 
 - **Motor DSP propio**: HPF + crossover LR4 de 3 bandas + EQ + compresores por
   banda + soft clipper tanh + limitador lookahead + volumen, todo en tiempo
