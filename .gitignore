@@ -32,3 +32,6 @@ opencode.json
 # Local docs / debug artifacts
 debug-profiling.txt
 docker-build.txt
+
+# Gentle AI skill registry cache
+.atl/
