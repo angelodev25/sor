@@ -90,12 +90,16 @@ pub struct EqConfig {
     pub soft_clip_enabled: bool,
     pub soft_clip_coeff: f32,
     pub scroll_fps: u32,
+    // Frecuencias de filtro del EQ (Hz), expuestas en Ajustes y usadas para
+    // reconstruir los biquads del motor.
+    pub low_crossover_freq: f32,
+    pub high_crossover_freq: f32,
 }
 
 impl Default for EqConfig {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             // EQ plano por defecto.
             low_gain: 0.0,
             low_resonance: 0.0,
@@ -113,6 +117,8 @@ impl Default for EqConfig {
             soft_clip_enabled: false,
             soft_clip_coeff: 0.0,
             scroll_fps: 15,
+            low_crossover_freq: 180.0,
+            high_crossover_freq: 3500.0,
         }
     }
 }
@@ -144,6 +150,8 @@ impl EqConfig {
         self.volume = Self::finite_clamped(self.volume, 0.0, 1.0, d.volume);
         self.soft_clip_coeff = Self::finite_clamped(self.soft_clip_coeff, -15.0, 2.0, d.soft_clip_coeff);
         self.scroll_fps = self.scroll_fps.clamp(4, 60);
+        self.low_crossover_freq = Self::finite_clamped(self.low_crossover_freq, 20.0, 1500.0, d.low_crossover_freq);
+        self.high_crossover_freq = Self::finite_clamped(self.high_crossover_freq, 1500.0, 20000.0, d.high_crossover_freq);
     }
 
     pub fn load() -> Self {
@@ -181,6 +189,8 @@ impl EqConfig {
             soft_clip_enabled: out.soft_clip_enabled.load(Ordering::Relaxed),
             soft_clip_coeff: f32::from_bits(out.soft_clip_coeff.load(Ordering::Relaxed)),
             scroll_fps: scroll_fps.clamp(4, 60),
+            low_crossover_freq: eq.get(&eq.low_crossover_freq),
+            high_crossover_freq: eq.get(&eq.high_crossover_freq),
         }
     }
 
@@ -201,5 +211,7 @@ impl EqConfig {
         out.set_volume(self.volume);
         out.soft_clip_enabled.store(self.soft_clip_enabled, Ordering::Relaxed);
         out.soft_clip_coeff.store(f32::to_bits(self.soft_clip_coeff), Ordering::Relaxed);
+        eq.set(&eq.low_crossover_freq, self.low_crossover_freq);
+        eq.set(&eq.high_crossover_freq, self.high_crossover_freq);
     }
 }

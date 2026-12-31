@@ -7,6 +7,17 @@ use crate::audio::eq::Compressor;
 const Q1: f32 = 0.5412;   // Linkwitz-Riley Q1
 const Q2: f32 = 1.3066;   // Linkwitz-Riley Q2
 
+// Valida que una frecuencia sea finita, positiva y esté por debajo de Nyquist
+// (sample_rate / 2). Devuelve `fallback` cuando no lo es, para no hacer panic
+// en `Hertz::from_hz` dentro del callback de audio.
+fn valid_freq(sample_rate: f32, freq: f32, fallback: f32) -> f32 {
+    if freq.is_finite() && freq > 0.0 && freq < sample_rate / 2.0 {
+        freq
+    } else {
+        fallback
+    }
+}
+
 struct StereoBiquad {
     l: DirectForm2Transposed<f32>,
     r: DirectForm2Transposed<f32>,
@@ -235,5 +246,27 @@ impl ThreeBandEQ {
 
     pub fn set_master_gain(&mut self, gain: f32) {
         self.master_gain = gain;
+    }
+
+    // Frecuencia del crossover bajo: reconstruye LP4/LP4 (graves) y HP4/HP4
+    // (medios) a la nueva frecuencia.
+    pub fn set_low_crossover_freq(&mut self, freq: f32) {
+        let freq = valid_freq(self.sample_rate, freq, 180.0);
+        let fs = Hertz::from_hz(self.sample_rate).unwrap();
+        self.lp_low1 = StereoBiquad::new(make_lp(fs, freq, Q1));
+        self.lp_low2 = StereoBiquad::new(make_lp(fs, freq, Q2));
+        self.hp_mid1 = StereoBiquad::new(make_hp(fs, freq, Q1));
+        self.hp_mid2 = StereoBiquad::new(make_hp(fs, freq, Q2));
+    }
+
+    // Frecuencia del crossover alto: reconstruye LP4/LP4 (medios) y HP4/HP4
+    // (agudos) a la nueva frecuencia.
+    pub fn set_high_crossover_freq(&mut self, freq: f32) {
+        let freq = valid_freq(self.sample_rate, freq, 3500.0);
+        let fs = Hertz::from_hz(self.sample_rate).unwrap();
+        self.lp_mid1 = StereoBiquad::new(make_lp(fs, freq, Q1));
+        self.lp_mid2 = StereoBiquad::new(make_lp(fs, freq, Q2));
+        self.hp_high1 = StereoBiquad::new(make_hp(fs, freq, Q1));
+        self.hp_high2 = StereoBiquad::new(make_hp(fs, freq, Q2));
     }
 }

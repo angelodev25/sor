@@ -45,7 +45,7 @@ export component Navbar inherits Rectangle {
                     text: "Reproduciendo";
                     color: root.active-index == 0 ? #00e5ff : #8f8f9c;
                     font-size: 14px;
-                    font-weight: 600;
+                    font-weight: root.active-index == 1 ? 600 : 400;
                     vertical-alignment: center;
                 }
             }

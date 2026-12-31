@@ -1,0 +1,220 @@
+import { SettingsIcon } from "@lucide";
+import { NeonSlider } from "slider.slint";
+
+// Fila reutilizable para los ajustes: etiqueta + valor + slider.
+component SettingRow inherits Rectangle {
+    in-out property <float> value: 0;
+    in property <float> min: 0;
+    in property <float> max: 1;
+    in property <string> label: "";
+    in property <string> value-label: "";
+    callback changed(float);
+
+    height: 56px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 6px;
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Text {
+                text: root.label;
+                color: #e8e8ee;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            Text {
+                text: root.value-label;
+                color: #00e5ff;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        NeonSlider {
+            value <=> root.value;
+            min: root.min;
+            max: root.max;
+            changed(v) => { root.changed(v); }
+        }
+    }
+}
+
+// Vista Ajustes: variables internas de la app.
+export component SettingsView inherits Rectangle {
+    // Fotogramas por segundo del scroll vertical de la biblioteca.
+    in-out property <float> scroll-fps: 15.0;
+
+    // Frecuencias de crossover del ecualizador (Hz).
+    in-out property <float> low-crossover-freq: 180.0;
+    in-out property <float> high-crossover-freq: 3500.0;
+
+    callback settings-changed();
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        // Cabecera, misma estructura que la Biblioteca.
+        Rectangle {
+            height: 56px;
+            background: transparent;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                SettingsIcon {
+                    size: 24px;
+                    colorize: #00e5ff;
+                    vertical-alignment: center;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                Text {
+                    text: "Ajustes";
+                    color: #f5f5fa;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Grupo: Interfaz
+        Rectangle {
+            vertical-stretch: 0;
+            background: #0d1118;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #ffffff14;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+
+                Text {
+                    text: "INTERFAZ";
+                    color: #8f8f9c;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                    height: 12px;
+                }
+
+                SettingRow {
+                    label: "Fotogramas por segundo (scroll)";
+                    value-label: "\{Math.round(root.scroll-fps)} fps";
+                    value <=> root.scroll-fps;
+                    min: 4;
+                    max: 60;
+                    changed(v) => { root.settings-changed(); }
+                }
+            }
+        }
+
+        // Grupo: EQ
+        Rectangle {
+            background: #0d1118;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #ffffff14;
+            height: 120px;
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                Text {
+                    text: "EQ";
+                    color: #8f8f9c;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 2px;
+                    height: 12px;
+                }
+
+                // Ambos crossovers en una sola fila, cada uno el 50% del ancho.
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    // Crossover bajo: 20 .. 1500 Hz (50% del ancho)
+                    VerticalLayout {
+                        width: 50%;
+                        spacing: 6px;
+                        alignment: center;
+
+                        Text {
+                            text: "Crossover bajo";
+                            color: #e8e8ee;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "\{Math.round(root.low-crossover-freq)} Hz";
+                            color: #00e5ff;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+
+                        NeonSlider {
+                            value <=> root.low-crossover-freq;
+                            min: 20;
+                            max: 1500;
+                            width: 100%;
+                            changed(v) => { root.settings-changed(); }
+                        }
+                    }
+
+                    // Crossover alto: 1500 .. 20000 Hz (50% del ancho)
+                    VerticalLayout {
+                        width: 50%;
+                        spacing: 6px;
+                        alignment: center;
+
+                        Text {
+                            text: "Crossover alto";
+                            color: #e8e8ee;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "\{Math.round(root.high-crossover-freq)} Hz";
+                            color: #00e5ff;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+
+                        NeonSlider {
+                            value <=> root.high-crossover-freq;
+                            min: 1500;
+                            max: 20000;
+                            width: 100%;
+                            changed(v) => { root.settings-changed(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

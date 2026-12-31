@@ -87,8 +87,12 @@ impl AudioEngine {
             return Err(format!("Se esperaban dos canales de salida, se encontraron {}", channels).into());
         }
 
-        // Crear elementos de procesamiento de audio para pasarlos al callback
-        let mut eq = ThreeBandEQ::new(fs as f32, 180.0, 3500.0);
+        // Crear elementos de procesamiento de audio para pasarlos al callback.
+        // Las frecuencias de crossover se leen de los params (persistidos en
+        // eq.json) en vez de ir hardcodeadas.
+        let low_cross = eq_params.get(&eq_params.low_crossover_freq);
+        let high_cross = eq_params.get(&eq_params.high_crossover_freq);
+        let mut eq = ThreeBandEQ::new(fs as f32, low_cross, high_cross);
         let mut limiter = Limiter::new(
             fs as f32,
             7.0, // lookahead ms
@@ -112,6 +116,7 @@ impl AudioEngine {
         let mut last_eq: [f32; 10] = [f32::NAN; 10];
         let mut last_lim_ceiling: f32 = f32::NAN;
         let mut last_lim = [0, 0, 0];
+        let mut last_cross: [f32; 2] = [f32::NAN; 2];
         let mut last_soft_clip_db: f32 = initial_db;
 
         // construir el stream de salida
@@ -122,7 +127,7 @@ impl AudioEngine {
                 // lookahead del limiter guardan cola del tema anterior y su
                 // respuesta al escalón suena como golpe grave-medio.
                 if cb_controls.dsp_reset.swap(false, Ordering::Relaxed) {
-                    eq = ThreeBandEQ::new(cb_fs as f32, 180.0, 3500.0);
+                    eq = ThreeBandEQ::new(cb_fs as f32, cb_eq_params.get(&cb_eq_params.low_crossover_freq), cb_eq_params.get(&cb_eq_params.high_crossover_freq));
                     limiter = Limiter::new(cb_fs as f32, 7.0, 2.0, 80.0, 1.5);
                     last_eq = [f32::NAN; 10];
                     last_lim_ceiling = f32::NAN;
@@ -173,6 +178,14 @@ impl AudioEngine {
                 if eq_values[7] != last_eq[7] { eq.set_high_shelf(eq_values[7]); last_eq[7] = eq_values[7]; }
                 if eq_values[8] != last_eq[8] { eq.set_high_air(eq_values[8]); last_eq[8] = eq_values[8]; }
                 if eq_values[9] != last_eq[9] { eq.set_master_gain(eq_values[9]); last_eq[9] = eq_values[9]; }
+
+                // Frecuencias de crossover: reconstruir biquads al cambiar.
+                let cross_values = [
+                    cb_eq_params.get(&cb_eq_params.low_crossover_freq),
+                    cb_eq_params.get(&cb_eq_params.high_crossover_freq),
+                ];
+                if cross_values[0] != last_cross[0] { eq.set_low_crossover_freq(cross_values[0]); last_cross[0] = cross_values[0]; }
+                if cross_values[1] != last_cross[1] { eq.set_high_crossover_freq(cross_values[1]); last_cross[1] = cross_values[1]; }
 
                 // Misma logica con el limitador
                 if last_lim_ceiling != ceiling_value { limiter.set_ceiling_db(ceiling_value); last_lim_ceiling = ceiling_value; }

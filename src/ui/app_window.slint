@@ -4,6 +4,7 @@ import { Player } from "player.slint";
 import { EqPanel } from "eq_panel.slint";
 import { LibraryView } from "library.slint";
 import { NowPlaying } from "now_playing.slint";
+import { SettingsView } from "settings.slint";
 import { TrackEntry } from "models.slint";
 import { SubdirEntry } from "models.slint";
 import { LayoutBreakpoints } from "theme.slint";
@@ -26,8 +27,8 @@ export component AppWindow inherits Window {
     in-out property <string> duration-label: "00:00";
     in-out property <image> cover;
     in-out property <bool> has-cover: false;
-    // Vista actual según navbar/sidebar (0=Reproduciendo, 1=Biblioteca).
-    // shortcut: Buscar/Ajustes aún no tienen vista, muestran Reproduciendo.
+    // Vista actual según navbar/sidebar (0=Reproduciendo, 1=Biblioteca, 2=Buscar, 3=Ajustes).
+    // shortcut: Buscar aún no tiene vista, muestra Reproduciendo/Biblioteca.
     in-out property <int> current-view: is-wide ? 1 : 0;
     // Tab de la columna derecha en modo ancho-bajo (0=Player, 1=EQ).
     in-out property <int> right-tab: 0;
@@ -71,11 +72,20 @@ export component AppWindow inherits Window {
     in-out property <float> soft-clipping: 0.5;
     in-out property <bool> soft-clip-enabled: true;
 
+    // ---- Ajustes de la app ----
+    // Fotogramas por segundo del scroll vertical de la biblioteca.
+    in-out property <float> settings-scroll-fps: 15.0;
+
+    // Frecuencias de crossover del EQ (Hz), expuestas en Ajustes.
+    in-out property <float> eq-low-crossover-freq: 180.0;
+    in-out property <float> eq-high-crossover-freq: 3500.0;
+
     // ---- Eventos hacia Rust ----
     callback play-pause();
     callback eq-changed();
     callback limiter-changed();
     callback output-changed();
+    callback settings-changed();
     callback open-folder();
     callback track-clicked(int);
     callback navigate(string);
@@ -115,6 +125,7 @@ export component AppWindow inherits Window {
             scroll-y <=> root.library-scroll-y;
             scroll-target-y <=> root.library-scroll-target-y;
             library-reset-scroll <=> root.library-reset-scroll;
+            scroll-fps: Math.round(root.settings-scroll-fps);
             open-folder => { root.open-folder(); }
             track-clicked(idx) => { root.track-clicked(idx); }
             navigate(path) => { root.navigate(path); }
@@ -123,7 +134,15 @@ export component AppWindow inherits Window {
             covers-requested(scroll, viewport) => { root.covers-requested(scroll, viewport); }
         }
 
-        if root.current-view != 1: HorizontalLayout {
+        if root.current-view == 3: SettingsView {
+            vertical-stretch: 1;
+            scroll-fps <=> root.settings-scroll-fps;
+            low-crossover-freq <=> root.eq-low-crossover-freq;
+            high-crossover-freq <=> root.eq-high-crossover-freq;
+            settings-changed => { root.settings-changed(); }
+        }
+
+        if root.current-view != 1 && root.current-view != 3: HorizontalLayout {
             // El Player toma todo el espacio disponible.
             Player {
                 horizontal-stretch: 1;
@@ -189,7 +208,15 @@ export component AppWindow inherits Window {
             }
         }
 
-        LibraryView {
+        if root.current-view == 3: SettingsView {
+            horizontal-stretch: 1;
+            scroll-fps <=> root.settings-scroll-fps;
+            low-crossover-freq <=> root.eq-low-crossover-freq;
+            high-crossover-freq <=> root.eq-high-crossover-freq;
+            settings-changed => { root.settings-changed(); }
+        }
+
+        if root.current-view != 3: LibraryView {
             horizontal-stretch: 1;
             tracks <=> root.tracks;
             folder-path <=> root.folder-path;
@@ -202,6 +229,7 @@ export component AppWindow inherits Window {
             scroll-y <=> root.library-scroll-y;
             scroll-target-y <=> root.library-scroll-target-y;
             library-reset-scroll <=> root.library-reset-scroll;
+            scroll-fps: Math.round(root.settings-scroll-fps);
             open-folder => { root.open-folder(); }
             track-clicked(idx) => { root.track-clicked(idx); }
             navigate(path) => { root.navigate(path); }
@@ -210,7 +238,7 @@ export component AppWindow inherits Window {
             covers-requested(scroll, viewport) => { root.covers-requested(scroll, viewport); }
         }
 
-        // Línea que separa el bloque izquierdo (biblioteca) del derecho.
+        // Línea que separa el bloque izquierdo (biblioteca/ajustes) del derecho.
         Rectangle {
             width: 1px;
             background: #ffffff14;

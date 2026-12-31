@@ -39,6 +39,13 @@ fn apply_eq_to_ui(ui: &AppWindow, cfg: &EqConfig) {
     ui.set_eq_volume(cfg.volume);
     ui.set_soft_clip_enabled(cfg.soft_clip_enabled);
     ui.set_soft_clipping(cfg.soft_clip_coeff);
+    ui.set_settings_scroll_fps(cfg.scroll_fps as f32);
+    ui.set_eq_low_crossover_freq(cfg.low_crossover_freq);
+    ui.set_eq_high_crossover_freq(cfg.high_crossover_freq);
+}
+
+fn ui_scroll_fps(ui: &AppWindow) -> u32 {
+    ui.get_settings_scroll_fps().round() as u32
 }
 
 // Reinicia el debounce: el guardado ocurre 500 ms después del último cambio.
@@ -47,12 +54,13 @@ fn schedule_eq_save(
     eq: &Arc<EqParams>,
     lim: &Arc<LimiterParams>,
     out: &Arc<OutputParams>,
+    scroll_fps: u32,
 ) {
     let eq = eq.clone();
     let lim = lim.clone();
     let out = out.clone();
     timer.start(TimerMode::SingleShot, EQ_SAVE_DEBOUNCE, move || {
-        EqConfig::from_params(&eq, &lim, &out).save();
+        EqConfig::from_params(&eq, &lim, &out, scroll_fps).save();
     });
 }
 
@@ -237,7 +245,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
                 eq_params_eq.set(&eq_params_eq.high_shelf, ui.get_eq_high_shelf());
                 eq_params_eq.set(&eq_params_eq.high_air, ui.get_eq_high_air());
                 eq_params_eq.set(&eq_params_eq.master_gain, ui.get_eq_master_gain());
-                schedule_eq_save(&eq_timer, &eq_params_eq, &lim_params_save, &out_params_save);
+                schedule_eq_save(&eq_timer, &eq_params_eq, &lim_params_save, &out_params_save, ui_scroll_fps(&ui));
             }
         });
     }
@@ -252,7 +260,7 @@ fn main() -> Result<(), Box<dyn StdError>> {
             if let Some(ui) = ui_handle_lim.upgrade() {
                 output_lim.limiter_enabled.store(ui.get_eq_limiter_enabled(), Ordering::Relaxed);
                 lim_params_clone.ceiling.store(f32::to_bits(ui.get_eq_limiter_ceiling()), Ordering::Relaxed);
-                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_clone, &output_lim);
+                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_clone, &output_lim, ui_scroll_fps(&ui));
             }
         });
     }
@@ -270,7 +278,22 @@ fn main() -> Result<(), Box<dyn StdError>> {
                     .store(f32::to_bits(ui.get_soft_clipping()), Ordering::Relaxed);
                 out_params.soft_clip_enabled
                     .store(ui.get_soft_clip_enabled(), Ordering::Relaxed);
-                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_save, &out_params);
+                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_save, &out_params, ui_scroll_fps(&ui));
+            }
+        });
+    }
+
+    {
+        let ui_handle_settings = ui.as_weak();
+        let out_params_save = output_params.clone();
+        let eq_params_save = eq_params.clone();
+        let lim_params_save = limiter_params.clone();
+        let eq_timer = eq_save_timer.clone();
+        ui.on_settings_changed(move || {
+            if let Some(ui) = ui_handle_settings.upgrade() {
+                eq_params_save.set(&eq_params_save.low_crossover_freq, ui.get_eq_low_crossover_freq());
+                eq_params_save.set(&eq_params_save.high_crossover_freq, ui.get_eq_high_crossover_freq());
+                schedule_eq_save(&eq_timer, &eq_params_save, &lim_params_save, &out_params_save, ui_scroll_fps(&ui));
             }
         });
     }
@@ -550,6 +573,6 @@ fn main() -> Result<(), Box<dyn StdError>> {
     println!("Ventana lista, ejecutando UI...");
     ui.run()?;
     // Flush final si había un guardado pendiente del debounce.
-    EqConfig::from_params(&eq_final, &lim_final, &out_final).save();
+    EqConfig::from_params(&eq_final, &lim_final, &out_final, ui_scroll_fps(&ui)).save();
     Ok(())
 }

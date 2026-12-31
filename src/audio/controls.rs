@@ -74,6 +74,10 @@ pub struct EqParams {
     pub high_shelf: AtomicU32,
     pub high_air: AtomicU32,
     pub master_gain: AtomicU32,
+    // Frecuencias de filtro (Hz). Los crossovers se leen en el callback de
+    // audio para reconstruir los biquads cuando cambian.
+    pub low_crossover_freq: AtomicU32,
+    pub high_crossover_freq: AtomicU32,
 }
 
 impl EqParams {
@@ -89,6 +93,8 @@ impl EqParams {
             high_shelf: AtomicU32::new(f32::to_bits(0.0)),
             high_air: AtomicU32::new(f32::to_bits(0.0)),
             master_gain: AtomicU32::new(f32::to_bits(0.8)),
+            low_crossover_freq: AtomicU32::new(f32::to_bits(180.0)),
+            high_crossover_freq: AtomicU32::new(f32::to_bits(3500.0)),
         }
     }
 
